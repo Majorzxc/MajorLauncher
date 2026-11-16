@@ -714,12 +714,10 @@ impl Builds {
 
     fn write_groups(&self, file: &GroupsFile) -> Result<()> {
         let path = self.data.root().join("groups.json");
-        std::fs::create_dir_all(self.data.root()).at(self.data.root())?;
-        std::fs::write(
+        crate::paths::write_atomic(
             &path,
-            serde_json::to_vec_pretty(file).expect("сериализуется"),
+            &serde_json::to_vec_pretty(file).expect("сериализуется"),
         )
-        .at(&path)
     }
 
     /// Свободное имя папки: `base`, `base-2`, `base-3`…

@@ -178,6 +178,7 @@ pub async fn catalog_install(
     let data = state.data()?;
     let label = label.unwrap_or_else(|| "Установка из каталога".into());
     if let Target::Build { id } = &target {
+        state.ensure_idle(id, "ставьте в неё")?;
         crate::snapshots::before_async(&data, id, format!("перед установкой: {label}")).await?;
     }
     let task = crate::tasks::start(&app, label, place(&data, &target));

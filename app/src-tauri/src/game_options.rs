@@ -139,9 +139,15 @@ pub async fn worlds_check(
         Some(v) if id == QUICK_ID => v,
         _ => Builds::new(data.clone()).get(&id).map_err(text)?.version,
     };
-    // Нет списка версий (нет интернета и кэша) — сравнить не с чем, не мешаем игре.
-    let Ok(manifest) = install::fetch_manifest(&data, &state.http).await else {
-        return Ok(Vec::new());
+    // Сохранённый список версий: проверка идёт перед каждым «Играть», ждать
+    // сеть здесь незачем. Его нет — один раз спросить Mojang (он сохранится,
+    // и запуск сверит миры по тому же списку). Нет и сети — не мешаем игре.
+    let manifest = match install::cached_manifest(&data) {
+        Some(m) => m,
+        None => match install::fetch_manifest(&data, &state.http).await {
+            Ok(m) => m,
+            Err(_) => return Ok(Vec::new()),
+        },
     };
     let dir = Builds::new(data.clone())
         .game_dir(&id)
@@ -170,14 +176,8 @@ pub async fn build_backup_world(
     id: String,
     folder: String,
 ) -> CmdResult<String> {
-    {
-        let play = state.play.lock().unwrap();
-        if play.status.phase != crate::play::Phase::Idle
-            && play.status.build.as_deref() == Some(id.as_str())
-        {
-            return Err("сборка запущена — закройте игру, чтобы бэкап мира вышел целым".into());
-        }
-    }
+    // Игра пишет мир — копия вышла бы неполной.
+    state.ensure_idle(&id, "делайте бэкап мира")?;
     let dir = Builds::new(state.data()?).game_dir(&id).map_err(text)?;
     blocking(move || content::backup_world(&dir, &folder).map_err(text)).await
 }

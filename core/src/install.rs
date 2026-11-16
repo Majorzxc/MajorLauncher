@@ -322,6 +322,13 @@ pub async fn fetch_manifest(data: &DataDir, dl: &Downloader) -> Result<VersionMa
     }
 }
 
+/// Сохранённый список версий Mojang, без сети. Для проверок перед запуском:
+/// ждать сервер Mojang там незачем — при плохой связи это десятки секунд.
+pub fn cached_manifest(data: &DataDir) -> Option<VersionManifest> {
+    let bytes = std::fs::read(data.cache().join("version_manifest_v2.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 async fn load_asset_index(
     data: &DataDir,
     dl: &Downloader,

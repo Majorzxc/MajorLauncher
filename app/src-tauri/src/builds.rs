@@ -130,12 +130,17 @@ pub async fn build_duplicate(state: State<'_, AppState>, id: String) -> CmdResul
 
 #[tauri::command]
 pub async fn build_trash(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    // Игра держит файлы сборки: переезд в корзину сорвался бы на полпути.
+    state.ensure_idle(&id, "удалите её")?;
     let b = builds(&state)?;
     blocking(move || b.trash(&id).map_err(text)).await
 }
 
 #[tauri::command]
 pub async fn build_archive(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    // Игра пишет миры: архив вышел бы неполным, а удаление папки сорвалось
+    // бы на занятых файлах, оставив полсборки.
+    state.ensure_idle(&id, "уберите её в архив")?;
     let b = builds(&state)?;
     blocking(move || b.archive(&id).map_err(text)).await
 }

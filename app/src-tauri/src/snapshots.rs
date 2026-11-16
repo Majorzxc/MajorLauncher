@@ -6,7 +6,6 @@ use majorlauncher_core::snapshots::{self, Info};
 use tauri::State;
 
 use crate::builds::blocking;
-use crate::play::Phase;
 use crate::{AppState, CmdResult, text};
 
 /// Сохранить состояние сборки перед изменением. Не вышло — изменение не
@@ -62,12 +61,7 @@ pub async fn snapshot_restore(
     snapshot: String,
 ) -> CmdResult<()> {
     let data = state.data()?;
-    {
-        let play = state.play.lock().unwrap();
-        if play.status.phase != Phase::Idle && play.status.build.as_deref() == Some(id.as_str()) {
-            return Err("сборка запущена или готовится к запуску — откатите её после игры".into());
-        }
-    }
+    state.ensure_idle(&id, "откатите её")?;
     blocking(move || snapshots::restore(&data, &id, &snapshot).map_err(text)).await
 }
 

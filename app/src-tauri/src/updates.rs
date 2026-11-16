@@ -12,7 +12,6 @@ use majorlauncher_core::{Config, Instance, mods};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::play::Phase;
 use crate::{AppState, CmdResult, text};
 
 /// Что известно об обновлениях сейчас.
@@ -78,9 +77,7 @@ async fn tokio_sleep(d: Duration) {
 
 /// Сборка сейчас запускается или идёт — её не трогаем.
 fn busy(app: &AppHandle, id: &str) -> bool {
-    let state = app.state::<AppState>();
-    let play = state.play.lock().unwrap();
-    play.status.phase != Phase::Idle && play.status.build.as_deref() == Some(id)
+    app.state::<AppState>().build_busy(id)
 }
 
 /// Проверить все сборки; по настройкам — обновить.

@@ -99,6 +99,23 @@ impl AppState {
     pub fn relocating(&self) -> bool {
         self.relocation.lock().unwrap().active
     }
+
+    /// Сборка сейчас запускается или идёт — игра держит её файлы и пишет миры.
+    pub fn build_busy(&self, id: &str) -> bool {
+        let play = self.play.lock().unwrap();
+        play.status.phase != play::Phase::Idle && play.status.build.as_deref() == Some(id)
+    }
+
+    /// Отказ с понятным текстом, если сборка занята игрой. `after` — что
+    /// сделать после игры: «удалите её», «обновите моды».
+    pub fn ensure_idle(&self, id: &str, after: &str) -> CmdResult<()> {
+        if self.build_busy(id) {
+            return Err(format!(
+                "сборка запущена или готовится к запуску — {after} после игры"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Перевести ошибку ядра в текст для окна — и записать её в журнал лаунчера:

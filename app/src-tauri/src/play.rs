@@ -317,14 +317,16 @@ pub async fn launch(
     });
 
     // Миры из более новой версии — в копию перед запуском (окно уже
-    // предупредило игрока и получило согласие).
-    let risky = match install::fetch_manifest(&data, &state.http).await {
-        Ok(m) => game::risky_worlds(
+    // предупредило игрока и получило согласие). Список версий — сохранённый:
+    // сеть здесь задержала бы запуск на десятки секунд при плохой связи, а
+    // новые версии в нём появляются, когда игрок их выбирает при создании сборки.
+    let risky = match install::cached_manifest(&data) {
+        Some(m) => game::risky_worlds(
             &majorlauncher_core::launch::home_dir(&data, &instance),
             &instance.version,
             &m,
         ),
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     // Общие настройки, серверы, ресурспаки. Ошибка здесь игру не держит —
     // окно покажет её после игры.

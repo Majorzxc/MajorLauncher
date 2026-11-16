@@ -9,7 +9,6 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::builds::blocking;
-use crate::play::Phase;
 use crate::{AppState, CmdResult, text};
 
 /// Железо ПК — для раздела «Оптимизация» в настройках.
@@ -68,12 +67,7 @@ pub async fn optimize_build(
     id: String,
 ) -> CmdResult<Report> {
     let data = state.data()?;
-    {
-        let play = state.play.lock().unwrap();
-        if play.status.phase != Phase::Idle && play.status.build.as_deref() == Some(id.as_str()) {
-            return Err("сборка запущена — оптимизируйте её после игры".into());
-        }
-    }
+    state.ensure_idle(&id, "оптимизируйте её")?;
     let (opts, game) = {
         let config = state.config.lock().unwrap();
         (config.get().optimize.clone(), config.get().game.clone())

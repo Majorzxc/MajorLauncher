@@ -51,6 +51,16 @@ pub struct Library {
     root: PathBuf,
 }
 
+/// `library.json` правят окно, фоновые обновления и установка из каталога —
+/// без замка две правки сразу затирали бы друг друга (прочитали обе, записала
+/// последняя). Держится на всё «прочитать — поменять — записать».
+static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn edit_lock() -> std::sync::MutexGuard<'static, ()> {
+    EDIT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn check_folder(folder: Folder) -> Result<()> {
     match folder {
         Folder::ResourcePacks | Folder::ShaderPacks => Ok(()),
@@ -81,10 +91,10 @@ impl Library {
     }
 
     fn save(&self, file: &LibraryFile) -> Result<()> {
-        std::fs::create_dir_all(&self.root).at(&self.root)?;
         let meta = self.root.join("library.json");
         let text = serde_json::to_vec_pretty(file).expect("библиотека сериализуется");
-        std::fs::write(&meta, text).at(&meta)
+        // Через временный файл: битый library.json не даёт создать ни одной сборки.
+        crate::paths::write_atomic(&meta, &text)
     }
 
     pub fn list(&self) -> Result<Vec<Item>> {
@@ -100,6 +110,7 @@ impl Library {
             .filter(|n| n.to_lowercase().ends_with(".zip"))
             .ok_or_else(|| Error::Other("нужен файл .zip".into()))?
             .to_string();
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         if lib
             .items
@@ -133,6 +144,7 @@ impl Library {
         all_builds: bool,
         builds: Vec<String>,
     ) -> Result<Item> {
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         let item = lib
             .items
@@ -148,6 +160,7 @@ impl Library {
 
     /// Убрать из библиотеки и из сборок, куда его положила библиотека.
     pub fn remove(&self, folder: Folder, file: &str, game_dirs: &[PathBuf]) -> Result<()> {
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         let path = self.path(folder, file);
         if let Ok(meta) = std::fs::metadata(&path) {
@@ -204,6 +217,7 @@ impl Library {
 
     /// Записать скачанный из каталога файл (он уже лежит в библиотеке).
     pub(crate) fn register(&self, folder: Folder, file: &str, source: Source) -> Result<Item> {
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         let path = self.path(folder, file);
         let size = std::fs::metadata(&path).at(&path)?.len();
@@ -259,6 +273,7 @@ impl Library {
             std::fs::copy(path, &to).at(&to)?;
             std::fs::remove_file(path).at(path)?;
         }
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         let item = Item {
             folder,
@@ -276,6 +291,7 @@ impl Library {
 
     /// Убрать файл из библиотеки совсем (вредоносный код).
     pub(crate) fn forget(&self, folder: Folder, file: &str) -> Result<()> {
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         lib.items
             .retain(|i| !(i.folder == folder && i.file == file));
@@ -289,6 +305,7 @@ impl Library {
 
     /// Ресурспак или шейдер из каталога — ещё и в эту сборку.
     pub(crate) fn use_in(&self, folder: Folder, file: &str, build: &str) -> Result<()> {
+        let _lock = edit_lock();
         let mut lib = self.load()?;
         if let Some(item) = lib
             .items

@@ -110,3 +110,17 @@ impl DataDir {
         self.cache().join("verified.json")
     }
 }
+
+/// Записать файл целиком или никак: сначала во временный рядом, потом
+/// переименовать. Оборванная запись (сбой, антивирус) не оставит полфайла.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> crate::error::Result<()> {
+    use crate::error::IoContext;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).at(dir)?;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    let tmp = PathBuf::from(name);
+    std::fs::write(&tmp, bytes).at(&tmp)?;
+    std::fs::rename(&tmp, path).at(path)
+}

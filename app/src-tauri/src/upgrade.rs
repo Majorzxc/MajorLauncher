@@ -5,7 +5,6 @@ use majorlauncher_core::upgrade::{self, Choice, Plan};
 use majorlauncher_core::{Builds, Instance};
 use tauri::{AppHandle, State};
 
-use crate::play::Phase;
 use crate::{AppState, CmdResult, text};
 
 #[tauri::command]
@@ -29,14 +28,8 @@ pub async fn upgrade_run(
     choice: Choice,
 ) -> CmdResult<Instance> {
     let data = state.data()?;
-    {
-        let play = state.play.lock().unwrap();
-        if play.status.phase != Phase::Idle && play.status.build.as_deref() == Some(id.as_str()) {
-            return Err(
-                "сборка запущена — закройте игру: миры копируются, пока игра их не пишет".into(),
-            );
-        }
-    }
+    // Миры копируются, пока игра их не пишет.
+    state.ensure_idle(&id, "переводите её")?;
     let old = Builds::new(data.clone()).get(&id).map_err(text)?;
     let task = crate::tasks::start(
         &app,

@@ -166,18 +166,41 @@ fn wanted(f: &PackFile) -> bool {
 }
 
 /// Путь из архива внутри папки сборки: без `..`, без корня и диска, не в
-/// служебные файлы лаунчера.
+/// служебные файлы лаунчера, без имён, которые Windows понимает по-своему.
 fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let rel = rel.replace('\\', "/");
     let path = Path::new(&rel);
     let ok = !rel.is_empty()
         && path.components().all(|c| matches!(c, Component::Normal(_)))
-        && !rel.starts_with(".majorlauncher")
-        && !rel.contains(':');
+        // Windows не различает регистр: `.MajorLauncher.json` — тот же файл,
+        // что описание сборки (с аргументами Java).
+        && !rel.to_lowercase().starts_with(".majorlauncher")
+        && !rel.contains(':')
+        && rel.split('/').all(windows_name_ok);
     if !ok {
         return Err(Error::Other(format!("в сборке недопустимый путь «{rel}»")));
     }
     Ok(root.join(path))
+}
+
+/// Часть пути, которую Windows создаст как написано: не устройство (`CON`,
+/// `NUL`, `COM1`…, в том числе с расширением) и без точки или пробела на
+/// конце — их Windows молча отбрасывает, и имя совпало бы с другим.
+fn windows_name_ok(part: &str) -> bool {
+    if part.ends_with(['.', ' ']) {
+        return false;
+    }
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !device
 }
 
 fn allowed(url: &str) -> bool {
@@ -408,6 +431,13 @@ fn extract_overrides(pack: &Path, game_dir: &Path) -> Result<()> {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).at(parent)?;
             }
+            // На месте может лежать жёсткая ссылка на файл библиотеки (ресурспак
+            // «во всех сборках»): запись поверх изменила бы его во всех сборках.
+            // Убираем имя — ссылка рвётся, библиотека остаётся как была.
+            match std::fs::remove_file(&dest) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(&dest),
+                _ => {}
+            }
             let mut out = std::fs::File::create(&dest).at(&dest)?;
             std::io::copy(&mut entry, &mut out).at(&dest)?;
         }
@@ -509,6 +539,15 @@ mod tests {
         assert!(safe_path(root, "C:/Windows/x").is_err());
         assert!(safe_path(root, "mods/../../x").is_err());
         assert!(safe_path(root, ".majorlauncher.json").is_err());
+        assert!(safe_path(root, ".MajorLauncher.json").is_err());
+        assert!(safe_path(root, ".MAJORLAUNCHER-pack.json").is_err());
+        assert!(safe_path(root, "config/nul").is_err());
+        assert!(safe_path(root, "config/CON.txt").is_err());
+        assert!(safe_path(root, "mods/com1.jar").is_err());
+        assert!(safe_path(root, "config/a.txt.").is_err());
+        assert!(safe_path(root, "config/a ").is_err());
+        assert!(safe_path(root, "config/console.json").is_ok());
+        assert!(safe_path(root, "config/com10.txt").is_ok());
         assert!(allowed("https://cdn.modrinth.com/data/x/versions/y/z.jar"));
         assert!(!allowed("https://evil.com/cdn.modrinth.com/z.jar"));
         assert!(!allowed("http://cdn.modrinth.com/z.jar"));
@@ -534,6 +573,23 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(game.join("config/a.txt")).unwrap(),
             "b"
+        );
+
+        // Ресурспак библиотеки лежит в сборке жёсткой ссылкой — пак его не портит.
+        let shared = dir.path().join("library.zip");
+        std::fs::write(&shared, "библиотека").unwrap();
+        std::fs::create_dir_all(game.join("resourcepacks")).unwrap();
+        std::fs::hard_link(&shared, game.join("resourcepacks/p.zip")).unwrap();
+        let rp = pack(
+            dir.path(),
+            "{}",
+            &[("overrides/resourcepacks/p.zip", "из пака")],
+        );
+        extract_overrides(&rp, &game).unwrap();
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "библиотека");
+        assert_eq!(
+            std::fs::read_to_string(game.join("resourcepacks/p.zip")).unwrap(),
+            "из пака"
         );
 
         let bad = pack(dir.path(), "{}", &[("overrides/../escape.txt", "x")]);

@@ -153,9 +153,10 @@ pub async fn launcher_update_check(app: AppHandle) -> LauncherView {
 #[tauri::command]
 pub async fn launcher_update_install(app: AppHandle) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.play.lock().unwrap().game_alive() {
+    // Не только игра: установщик закрывает лаунчер и посреди загрузки файлов игры.
+    if state.play.lock().unwrap().status.phase != crate::play::Phase::Idle {
         return Err(
-            "сначала закройте игру: установщик закрывает лаунчер, а с ним и учёт игры".into(),
+            "сначала дождитесь конца запуска и закройте игру: установщик закрывает лаунчер, а с ним и учёт игры".into(),
         );
     }
     let ready = state.launcher.lock().unwrap().ready.clone();
