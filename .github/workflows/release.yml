@@ -15,6 +15,10 @@ on:
 
 permissions:
   contents: write
+  # Аттестация сборки: GitHub подписывает, что установщик собран этим
+  # прогоном из этого коммита (проверка — `gh attestation verify`).
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -86,6 +90,13 @@ jobs:
           Get-ChildItem $dir -File | Where-Object { $_.Name -in @("MajorLauncher_${env:VERSION}_x64-setup.exe", "update.json", "update.json.sig") } |
             ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
             Set-Content "$dir/SHA256SUMS.txt" -Encoding utf8NoBOM
+
+      - name: Аттестация сборки
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            target/release/bundle/nsis/MajorLauncher_${{ env.VERSION }}_x64-setup.exe
+            target/release/bundle/nsis/update.json
 
       - name: Выпуск на GitHub
         shell: pwsh

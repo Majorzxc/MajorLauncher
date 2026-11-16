@@ -17,6 +17,12 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Majorzxc",
+    "copyright": "Copyright 2026 Majorzxc. GPL-3.0",
+    "homepage": "https://github.com/Majorzxc/MajorLauncher",
+    "category": "Game",
+    "shortDescription": "Лаунчер Minecraft: Java Edition",
+    "longDescription": "Лёгкий и быстрый лаунчер Minecraft: Java Edition для Windows: без рекламы и телеметрии, с открытым кодом (GPL-3.0).",
     "targets": [
       "nsis"
     ],
