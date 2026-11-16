@@ -83,6 +83,14 @@ Windows может показать «Неизвестный издатель» 
 
 Дальше лаунчер обновляется сам и ставит только обновления с верной подписью Ed25519.
 
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Подписываются только файлы, собранные GitHub Actions из кода этого репозитория ([`release.yml`](.github/workflows/release.yml)): `majorlauncher.exe` и установщик. Настройки подписи — в [`.signpath/`](.signpath).
+- Committers and reviewers: [Majorzxc](https://github.com/Majorzxc). Approvers: [Majorzxc](https://github.com/Majorzxc) — каждую подпись выпуска одобряет вручную.
+- Privacy: лаунчер не передаёт данные о вас и вашем компьютере и не содержит телеметрии. Он обращается только к сервисам, без которых не работает нужная вам функция: Mojang (файлы игры и Java), Modrinth (каталог и обновления модов), Ely.by (вход и скины), GitHub (обновления лаунчера), сервера загрузчиков модов, MineSkin (каталог скинов), запасное зеркало BMCLAPI (если сервер Mojang недоступен) и игровые серверы из вашего списка (их состояние). Перевод описаний и ИИ-разбор ошибок отправляют текст чужим сервисам, только если вы сами включили их в настройках.
+
 ## Консольная утилита mlcli
 
 ```bash

@@ -64,9 +64,82 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
+      # Подпись кода (SignPath Foundation, бесплатно для открытого кода)
+      # включается переменной репозитория SIGNPATH_ORGANIZATION_ID и секретом
+      # SIGNPATH_API_TOKEN. Без них выпуск собирается, как раньше, без подписи.
+      # Подписывается дважды: сначала сам лаунчер (он ляжет внутрь установщика),
+      # потом установщик. Каждую подпись вручную одобряет автор в SignPath.
+      - name: Лаунчер
+        working-directory: app
+        run: npx tauri build --no-bundle
+
+      - name: Лаунчер — на подпись
+        id: unsigned-app
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-app
+          path: target/release/majorlauncher.exe
+          if-no-files-found: error
+
+      - name: Лаунчер — подпись SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MajorLauncher' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/signed-app
+
+      - name: Лаунчер — подписанный на место
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = "target/signed-app/majorlauncher.exe"
+          if ((Get-AuthenticodeSignature $signed).Status -ne "Valid") { throw "SignPath вернул лаунчер без верной подписи" }
+          Copy-Item $signed target/release/majorlauncher.exe -Force
+
       - name: Установщик
         working-directory: app
-        run: npx tauri build
+        run: npx tauri bundle --bundles nsis
+
+      - name: Установщик — на подпись
+        id: unsigned-setup
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: target/release/bundle/nsis/MajorLauncher_${{ env.VERSION }}_x64-setup.exe
+          if-no-files-found: error
+
+      - name: Установщик — подпись SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MajorLauncher' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/signed-setup
+
+      - name: Установщик — подписанный на место
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $name = "MajorLauncher_${env:VERSION}_x64-setup.exe"
+          $signed = "target/signed-setup/$name"
+          if ((Get-AuthenticodeSignature $signed).Status -ne "Valid") { throw "SignPath вернул установщик без верной подписи" }
+          # Размер и SHA-256 в update.json считаются дальше — уже по подписанному файлу.
+          Copy-Item $signed "target/release/bundle/nsis/$name" -Force
 
       - name: Подпись выпуска
         shell: pwsh
