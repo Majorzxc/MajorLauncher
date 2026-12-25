@@ -60,6 +60,8 @@ pub fn loader_names(loader: Loader, game: &str) -> Vec<&'static str> {
     match loader {
         Loader::Vanilla => Vec::new(),
         Loader::Fabric => vec!["fabric"],
+        // Quilt грузит и моды Fabric — их куда больше, чем своих.
+        Loader::Quilt => vec!["quilt", "fabric"],
         Loader::Forge => vec!["forge"],
         Loader::NeoForge if game == "1.20.1" => vec!["neoforge", "forge"],
         Loader::NeoForge => vec!["neoforge"],
@@ -461,6 +463,7 @@ mod tests {
             loader_names(Loader::NeoForge, "1.20.1"),
             ["neoforge", "forge"]
         );
+        assert_eq!(loader_names(Loader::Quilt, "1.21.1"), ["quilt", "fabric"]);
         assert!(loader_names(Loader::Vanilla, "1.21.1").is_empty());
     }
 

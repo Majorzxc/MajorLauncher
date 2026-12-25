@@ -72,6 +72,7 @@
   const loaderOptions: { value: Loader | null; label: string }[] = [
     { value: null, label: "Любой загрузчик" },
     { value: "fabric", label: "Fabric" },
+    { value: "quilt", label: "Quilt" },
     { value: "forge", label: "Forge" },
     { value: "neoforge", label: "NeoForge" },
   ];

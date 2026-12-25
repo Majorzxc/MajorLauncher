@@ -291,9 +291,9 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
     case "import_scan":
       await sleep(500);
       return [
-        { source: "modrinth", source_title: "Modrinth App", name: "Fabulously Optimized", path: "C:\Users\User\AppData\Roaming\ModrinthApp\profiles\Fabulously Optimized", version: null, loader: null, loader_version: null, guessed: false, mods: 42, worlds: 1, worlds_size: 12_000_000, problem: null },
-        { source: "prism", source_title: "Prism / MultiMC", name: "Create 1.20.1", path: "C:\Prism\instances\create\.minecraft", version: "1.20.1", loader: "forge", loader_version: "47.2.0", guessed: false, mods: 180, worlds: 3, worlds_size: 640_000_000, problem: null },
-        { source: "curseforge", source_title: "CurseForge", name: "Quilt pack", path: "C:\cf\q", version: "1.20.1", loader: null, loader_version: null, guessed: false, mods: 20, worlds: 0, worlds_size: 0, problem: "сборка на Quilt — его лаунчер пока не ставит (будет позже)" },
+        { source: "modrinth", source_title: "Modrinth App", name: "Fabulously Optimized", path: "C:\Users\User\AppData\Roaming\ModrinthApp\profiles\Fabulously Optimized", version: null, loader: null, loader_version: null, guessed: false, mods: 42, worlds: 1, worlds_size: 12_000_000 },
+        { source: "prism", source_title: "Prism / MultiMC", name: "Create 1.20.1", path: "C:\Prism\instances\create\.minecraft", version: "1.20.1", loader: "forge", loader_version: "47.2.0", guessed: false, mods: 180, worlds: 3, worlds_size: 640_000_000 },
+        { source: "curseforge", source_title: "CurseForge", name: "Quilt pack", path: "C:\cf\q", version: "1.20.1", loader: "quilt", loader_version: "0.30.2", guessed: false, mods: 20, worlds: 0, worlds_size: 0 },
       ] as T;
     case "import_guess":
       await sleep(900);
@@ -878,8 +878,8 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       return (a.loader === "neoforge" ? ["1.20.1", "1.20.4", "1.21.1", "26.3"] : VERSIONS.map((v) => v.id).filter((v) => v !== "1.5.2")) as T;
     case "loader_versions": {
       await sleep(300);
-      const base = { fabric: ["0.19.5", "0.19.4", "0.16.10"], forge: ["52.1.2", "52.0.57", "51.0.33"], neoforge: ["21.1.257", "21.1.256-beta"] }[a.loader as "fabric"] ?? [];
-      return base.map((version, i) => ({ version, stable: !version.includes("beta"), recommended: i === 0 })) as T;
+      const base = { fabric: ["0.19.5", "0.19.4", "0.16.10"], quilt: ["0.31.0-beta.6", "0.30.2", "0.30.1"], forge: ["52.1.2", "52.0.57", "51.0.33"], neoforge: ["21.1.257", "21.1.256-beta"] }[a.loader as "fabric"] ?? [];
+      return base.map((version) => ({ version, stable: !version.includes("beta"), recommended: version === base.find((x) => !x.includes("beta")) })) as T;
     }
     case "build_create": {
       const id = a.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "build";

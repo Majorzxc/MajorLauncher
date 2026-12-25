@@ -518,7 +518,7 @@ export interface Patch {
   loader?: LoaderChoice;
 }
 
-export type Loader = "vanilla" | "fabric" | "forge" | "neoforge";
+export type Loader = "vanilla" | "fabric" | "quilt" | "forge" | "neoforge";
 
 export interface LoaderChoice {
   loader: Loader;
@@ -785,7 +785,6 @@ export interface ImportFound {
   mods: number;
   worlds: number;
   worlds_size: number;
-  problem: string | null;
 }
 
 /// Экспорт в .mrpack: что получится.

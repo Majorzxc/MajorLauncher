@@ -49,6 +49,7 @@ impl JarMeta {
         let order: &[ModLoader] = match build {
             Loader::Vanilla => &[],
             Loader::Fabric => &[ModLoader::Fabric, ModLoader::Quilt],
+            Loader::Quilt => &[ModLoader::Quilt, ModLoader::Fabric],
             Loader::Forge => &[ModLoader::Forge],
             // До 1.20.5 NeoForge читал тот же файл, что и Forge.
             Loader::NeoForge => &[ModLoader::NeoForge, ModLoader::Forge],
@@ -318,6 +319,41 @@ fn fabric(bytes: &[u8], meta: &mut JarMeta) {
     }
 }
 
+/// У Quilt версия без знака — «эта или новее, совместимая» (`1.21` → `^1.21`),
+/// а не «ровно эта», как у Fabric.
+fn caret(range: &str) -> String {
+    range
+        .split_whitespace()
+        .map(|t| {
+            let bare = t.starts_with(|c: char| c.is_ascii_digit()) && !t.contains(['x', 'X', '*']);
+            if bare { format!("^{t}") } else { t.to_string() }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Версии зависимости Quilt: строка, список («любая из») или
+/// `{"any": […]}` / `{"all": […]}`. Вложенные условия не разбираем — считаем,
+/// что подходит любая: ложный запрет хуже пропущенного.
+fn quilt_ranges(v: &Value) -> Vec<String> {
+    let v = if v["any"].is_array() { &v["any"] } else { v };
+    if let Some(all) = v["all"].as_array() {
+        let parts: Option<Vec<&str>> = all.iter().map(Value::as_str).collect();
+        return parts.map_or_else(Vec::new, |p| vec![caret(&p.join(" "))]);
+    }
+    if v.as_array()
+        .is_some_and(|a| a.iter().any(|x| !x.is_string()))
+    {
+        return Vec::new();
+    }
+    ranges(v).iter().map(|r| caret(r)).collect()
+}
+
+/// `group:id` → `id`: в сборке моды известны по короткому имени.
+fn quilt_id(id: &str) -> &str {
+    id.rsplit(':').next().unwrap_or(id)
+}
+
 fn quilt(bytes: &[u8], meta: &mut JarMeta) {
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
         return;
@@ -328,20 +364,28 @@ fn quilt(bytes: &[u8], meta: &mut JarMeta) {
     for (field, kind) in [("depends", DepKind::Required), ("breaks", DepKind::Breaks)] {
         for d in q[field].as_array().into_iter().flatten() {
             let (dep, optional) = match d {
-                Value::String(s) => (s.clone(), false),
+                Value::String(s) => (quilt_id(s), false),
+                // `unless`: не нужен, если стоит другой мод, — не настаиваем.
                 obj => (
-                    obj["id"].as_str().unwrap_or_default().to_string(),
-                    obj["optional"].as_bool().unwrap_or(false),
+                    quilt_id(obj["id"].as_str().unwrap_or_default()),
+                    obj["optional"].as_bool().unwrap_or(false) || !obj["unless"].is_null(),
                 ),
             };
             if !dep.is_empty() && !optional {
                 depends.push(Dep {
-                    id: dep,
+                    id: dep.to_string(),
                     kind,
-                    ranges: ranges(&d["versions"]),
+                    ranges: quilt_ranges(&d["versions"]),
                     style: RangeStyle::Semver,
                 });
             }
+        }
+    }
+    // `"provides": ["fabric-api", {"id": "…"}]`: Quilted Fabric API так
+    // заменяет Fabric API.
+    for p in q["provides"].as_array().into_iter().flatten() {
+        if let Some(id) = p.as_str().or_else(|| p["id"].as_str()) {
+            meta.provides.push(quilt_id(id).to_string());
         }
     }
     meta.mods.push(ModEntry {
@@ -499,12 +543,12 @@ pub fn semver_ok(range: &str, version: &str) -> bool {
             "<" => c == Less,
             "^" => {
                 let n = nums(v);
-                let upper = match n.as_slice() {
-                    [0, minor, ..] => format!("0.{}", minor + 1),
-                    [major, ..] => format!("{}", major + 1),
-                    _ => return true,
+                // Fabric и Quilt сравнивают только первое число, и у нуля тоже:
+                // `^0.15.0` — это и 0.19 (не как в npm).
+                let Some(major) = n.first() else {
+                    return true;
                 };
-                c != Less && cmp(version, &upper) == Less
+                c != Less && nums(version).first() == Some(major)
             }
             "~" => {
                 let n = nums(v);
@@ -679,6 +723,58 @@ mod tests {
         assert_eq!(deps(&only, Loader::NeoForge), ["fabric-api"]);
     }
 
+    /// Описание в духе настоящего `quilt.mod.json` Quilted Fabric API.
+    #[test]
+    fn reads_quilt() {
+        let bytes = br#"{"schema_version":1,"quilt_loader":{
+            "group":"org.quiltmc","id":"quilted_fabric_api","version":"7.7.0",
+            "metadata":{"name":"Quilted Fabric API"},
+            "depends":[
+                {"id":"quilt_loader","versions":">=0.25.0"},
+                {"id":"minecraft","versions":{"all":[">=1.20-","<1.20.2-"]}},
+                "org.quiltmc:quilt_base",
+                {"id":"lib","versions":"1.2"},
+                {"id":"either","versions":{"any":["=1.0","=2.0"]}},
+                {"id":"deep","versions":{"any":["=1.0",{"all":["=2.0"]}]}},
+                {"id":"sodium","optional":true},
+                {"id":"indium","unless":"canvas"}],
+            "provides":["fabric",{"id":"net.fabricmc:fabric-api","version":"0.92.2"}]}}"#;
+        let own = br#"{"id":"quilted_fabric_api","depends":{"fabricloader":"*"}}"#;
+        let m = read_zip(
+            std::io::Cursor::new(jar(&[("quilt.mod.json", bytes), ("fabric.mod.json", own)])),
+            0,
+        );
+        assert!(m.provides.contains(&"fabric-api".to_string()));
+        let ids = |l: Loader| -> Vec<String> {
+            let m = m.clone().for_loader(l);
+            m.mods[0].depends.iter().map(|d| d.id.clone()).collect()
+        };
+        assert_eq!(ids(Loader::Fabric), ["fabricloader"]);
+        assert_eq!(
+            ids(Loader::Quilt),
+            [
+                "quilt_loader",
+                "minecraft",
+                "quilt_base",
+                "lib",
+                "either",
+                "deep"
+            ]
+        );
+        let m = m.clone().for_loader(Loader::Quilt);
+        let ok = |id: &str, v: &str| {
+            let d = m.mods[0].depends.iter().find(|d| d.id == id).unwrap();
+            d.accepts(v)
+        };
+        assert!(ok("quilt_loader", "0.30.2") && !ok("quilt_loader", "0.24.0"));
+        assert!(ok("minecraft", "1.20.1") && !ok("minecraft", "1.20.2"));
+        assert!(!ok("minecraft", "1.21.1"));
+        // Версия без знака у Quilt — «эта или новее, совместимая».
+        assert!(ok("lib", "1.2") && ok("lib", "1.9") && !ok("lib", "2.0"));
+        assert!(ok("either", "2.0") && !ok("either", "3.0"));
+        assert!(ok("deep", "9.9"), "сложное условие запретом не становится");
+    }
+
     /// Описание не той формы — мод без сведений, а не падение лаунчера.
     #[test]
     fn odd_descriptions_are_not_a_crash() {
@@ -718,7 +814,9 @@ mod tests {
         assert!(semver_ok("1.21.x", "1.21.1"));
         assert!(!semver_ok("1.20.x", "1.21.1"));
         assert!(semver_ok("~1.21", "1.21.1"));
-        assert!(semver_ok("^0.16.0", "0.16.10") && !semver_ok("^0.16.0", "0.17.0"));
+        assert!(semver_ok("^0.16.0", "0.16.10") && semver_ok("^0.16.0", "0.19.5"));
+        assert!(!semver_ok("^0.16.0", "0.15.9") && !semver_ok("^0.16.0", "1.0.0"));
+        assert!(semver_ok("^1.21", "1.21.1") && !semver_ok("^1.21", "26.1.2"));
         assert!(semver_ok("1.21.1", "1.21.1") && !semver_ok("1.21", "1.21.1"));
         assert!(maven_ok("[47,)", "47.4.10"));
         assert!(!maven_ok("[48,)", "47.4.10"));

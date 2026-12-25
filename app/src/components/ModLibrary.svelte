@@ -89,6 +89,7 @@
         picked.includes(m.key) &&
         m.loaders.length > 0 &&
         !m.loaders.includes(want) &&
+        !(want === "quilt" && m.loaders.includes("fabric")) &&
         !(want === "neoforge" && m.loaders.includes("forge") && targetBuild.version === "1.20.1"),
     );
   });

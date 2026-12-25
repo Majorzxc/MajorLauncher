@@ -58,6 +58,20 @@
     loader !== entry.loader || (loader !== "vanilla" && loaderVersion !== (entry.loader_version ?? null)),
   );
 
+  // Что будет с модами после смены загрузчика.
+  const loaderNote = $derived.by(() => {
+    const [from, to] = [entry.loader, loader];
+    if (from === to || from === "vanilla") return "Новый загрузчик скачается и поставится при следующем запуске.";
+    if (to === "vanilla") return "Без загрузчика моды не загрузятся, но файлы останутся в сборке.";
+    if (from === "fabric" && to === "quilt") {
+      return "Quilt загрузит и моды Fabric, менять их не нужно. Сам он поставится при следующем запуске.";
+    }
+    if (from === "quilt" && to === "fabric") {
+      return "Моды Fabric останутся рабочими, а сделанные только для Quilt придётся заменить. Миры и настройки останутся.";
+    }
+    return `Моды для ${loaderTitle(from)} с ${loaderTitle(to)} не работают — их придётся заменить. Миры и настройки останутся.`;
+  });
+
   async function saveLoader() {
     const choice = { loader, version: loader === "vanilla" ? null : loaderVersion };
     const ok = await attempt("Загрузчик", () => api.update(entry.id, { loader: choice }).then(() => true));
@@ -142,9 +156,7 @@
     {/if}
     {#if loaderChanged}
       <p class="muted small">
-        {loader !== entry.loader && entry.loader !== "vanilla"
-          ? `Моды для ${loaderTitle(entry.loader)} с ${loaderTitle(loader)} не работают — их придётся заменить. Миры и настройки останутся.`
-          : "Новый загрузчик скачается и поставится при следующем запуске."}
+        {loaderNote}
       </p>
       <div>
         <button class="btn btn-primary" disabled={loader !== "vanilla" && !loaderVersion} onclick={saveLoader}>

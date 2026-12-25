@@ -282,7 +282,7 @@ async fn install_optimizers(
         return vec![Step {
             title: "Оптимизаторы".into(),
             state: State::Skipped,
-            text: "сборка без загрузчика модов — оптимизаторы ставятся на Fabric, Forge или NeoForge (сменить загрузчик — в настройках сборки)".into(),
+            text: "сборка без загрузчика модов — оптимизаторы ставятся на Fabric, Quilt, Forge или NeoForge (сменить загрузчик — в настройках сборки)".into(),
         }];
     }
     // Что уже стоит: проекты Modrinth и имена файлов (OptiFine не с Modrinth).
@@ -333,7 +333,7 @@ async fn install_optimizers(
         });
     }
     list.extend(COMMON.iter());
-    if *loader == Loader::Fabric {
+    if matches!(loader, Loader::Fabric | Loader::Quilt) {
         list.extend(FABRIC_ONLY.iter());
     }
 

@@ -317,6 +317,7 @@ pub async fn export(
     if let Some(v) = &g.instance.loader_version {
         let key = match g.instance.loader {
             Loader::Fabric => Some("fabric-loader"),
+            Loader::Quilt => Some("quilt-loader"),
             Loader::Forge => Some("forge"),
             Loader::NeoForge => Some("neoforge"),
             Loader::Vanilla => None,

@@ -1,6 +1,6 @@
 <script lang="ts">
   // Версия загрузчика для версии игры: список у ядра, по умолчанию —
-  // рекомендованная (у Forge — «recommended», у Fabric и NeoForge — последняя стабильная).
+  // рекомендованная (у Forge — «recommended», у остальных — последняя стабильная).
   import { api, type Loader, type LoaderVersion } from "../lib/api";
   import { loaderTitle } from "../lib/loaders";
   import { openExternal } from "../lib/links";

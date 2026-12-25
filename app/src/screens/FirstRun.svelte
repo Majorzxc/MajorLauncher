@@ -51,7 +51,7 @@
     found = null;
     api
       .importScan()
-      .then((l) => (found = l.filter((f) => !f.problem)))
+      .then((l) => (found = l))
       .catch(() => (found = []));
   }
   if (untrack(() => dataDir)) {

@@ -180,7 +180,7 @@ struct MetaCache {
 /// 3 — подозрительный код (18.10.2026);
 /// 4 — пакеты классов для анализатора ошибок (01.11.2026);
 /// 5 — описание для каждого загрузчика, пакеты вложенных jar (25.12.2026).
-const META_VERSION: u32 = 5;
+const META_VERSION: u32 = 6;
 
 fn read_meta_cache(path: &Path) -> MetaCache {
     let cache: MetaCache = read_json(path);
@@ -706,6 +706,8 @@ fn hits(d: &modmeta::Dep, version: Option<&String>) -> bool {
 fn loader_ok(build: Loader, game: &str, mod_loaders: &[ModLoader]) -> bool {
     mod_loaders.iter().any(|l| match (build, l) {
         (Loader::Fabric, ModLoader::Fabric) => true,
+        // Quilt грузит и моды Fabric; наоборот — нет.
+        (Loader::Quilt, ModLoader::Quilt | ModLoader::Fabric) => true,
         (Loader::Forge, ModLoader::Forge) => true,
         (Loader::NeoForge, ModLoader::NeoForge) => true,
         (Loader::NeoForge, ModLoader::Forge) => game == "1.20.1",
@@ -748,8 +750,8 @@ pub fn check(cx: &Context) -> Report {
     let mut mods = Vec::new();
 
     // Один мод несколькими копиями. Оставить надо подходящую к сборке (а из
-    // них — новую); остальные лишние. Fabric и Quilt сами грузят подходящую
-    // копию, Forge и NeoForge на копиях падают.
+    // них — новую); остальные лишние. Fabric сам грузит подходящую копию,
+    // Quilt («Duplicate mod»), Forge и NeoForge на копиях останавливаются.
     let mut groups: HashMap<String, Vec<&Local>> = HashMap::new();
     for l in cx.local.iter().filter(|l| l.enabled) {
         let key = l
@@ -823,7 +825,7 @@ pub fn check(cx: &Context) -> Report {
         issues.push(Issue {
             level: Level::Block,
             text:
-                "У сборки нет загрузчика — моды не загрузятся. Выберите Fabric, Forge или NeoForge."
+                "У сборки нет загрузчика — моды не загрузятся. Выберите Fabric, Quilt, Forge или NeoForge."
                     .into(),
             file: None,
             action: Some(Action::Loader),
@@ -940,6 +942,7 @@ pub fn check(cx: &Context) -> Report {
                             if matches!(
                                 (inst.loader, d.id.as_str()),
                                 (Loader::Fabric, "fabricloader")
+                                    | (Loader::Quilt, "quilt_loader")
                                     | (Loader::Forge, "forge")
                                     | (Loader::NeoForge, "neoforge")
                             ) =>
@@ -1174,7 +1177,7 @@ pub fn check(cx: &Context) -> Report {
     }
 
     // Один мод несколькими копиями.
-    let fabric_like = inst.loader == Loader::Fabric;
+    let picks_copy = inst.loader == Loader::Fabric;
     for (keep, extra) in &copies {
         let info = |l: &Local| {
             mods.iter()
@@ -1188,7 +1191,7 @@ pub fn check(cx: &Context) -> Report {
             .collect::<Vec<_>>()
             .join(", ");
         let count = extra.len() + 1;
-        let (level, text) = if fabric_like {
+        let (level, text) = if picks_copy {
             (
                 Level::Warn,
                 format!(
@@ -1213,6 +1216,26 @@ pub fn check(cx: &Context) -> Report {
             file: Some(keep.file.clone()),
             action: Some(Action::DisableExtra {
                 disable: extra.iter().map(|l| l.file.clone()).collect(),
+            }),
+        });
+    }
+
+    // Quilted Fabric API уже содержит Fabric API: вдвоём они спорят за одно имя.
+    let by_id = |id: &str| {
+        enabled
+            .iter()
+            .find(|l| l.meta.mods.iter().any(|m| m.id == id))
+    };
+    if inst.loader == Loader::Quilt
+        && by_id("quilted_fabric_api").is_some()
+        && let Some(extra) = by_id("fabric-api")
+    {
+        issues.push(Issue {
+            level: Level::Warn,
+            text: "Fabric API лишний: он уже есть внутри Quilted Fabric API. С обоими игра может не запуститься — выключите Fabric API.".into(),
+            file: Some(extra.file.clone()),
+            action: Some(Action::Disable {
+                file: extra.file.clone(),
             }),
         });
     }
@@ -1511,6 +1534,60 @@ mod tests {
             want.sort();
             assert_eq!(asked, want, "{loader:?}: {:?}", r.issues);
         }
+    }
+
+    /// Сборка на Quilt: моды Fabric подходят, копии и второй Fabric API — нет.
+    #[test]
+    fn quilt_takes_fabric_mods() {
+        let inst = instance(Loader::Quilt, "0.30.2");
+        let needs = |id: &str, range: &str| vec![dep(id, DepKind::Required, range)];
+        let quilt_mod = |file: &str, id: &str, depends: Vec<Dep>| {
+            let mut l = fabric_mod(file, id, "1.0", depends);
+            l.meta.loaders = vec![ModLoader::Quilt];
+            l
+        };
+        let blocks = |inst: &Instance, local: &[Local]| -> Vec<String> {
+            run(inst, local, false)
+                .issues
+                .into_iter()
+                .filter(|i| i.level == Level::Block)
+                .map(|i| i.text)
+                .collect()
+        };
+        // Какую версию Fabric Loader заменяет Quilt, знает только он сам.
+        let sodium = fabric_mod("s.jar", "sodium", "0.6", needs("fabricloader", ">=99"));
+        let own = quilt_mod("own.jar", "own", needs("quilt_loader", ">=0.26"));
+        assert_eq!(blocks(&inst, &[sodium, own.clone()]), [""; 0]);
+
+        let new = quilt_mod("new.jar", "new", needs("quilt_loader", ">=0.31"));
+        let text = blocks(&inst, &[new]);
+        assert!(
+            text.len() == 1 && text[0].contains("Quilt >=0.31"),
+            "{text:?}"
+        );
+
+        // Мод только под Quilt в сборке Fabric не загрузится.
+        let fabric = instance(Loader::Fabric, "0.19.5");
+        assert_eq!(blocks(&fabric, &[own]).len(), 1);
+
+        // Fabric сам берёт подходящую копию мода, Quilt останавливается.
+        let twice = [
+            fabric_mod("a1.jar", "a", "1.0", vec![]),
+            fabric_mod("a2.jar", "a", "1.1", vec![]),
+        ];
+        assert_eq!(blocks(&inst, &twice).len(), 1);
+        assert_eq!(blocks(&fabric, &twice).len(), 0);
+
+        let both = [
+            quilt_mod("qfapi.jar", "quilted_fabric_api", vec![]),
+            fabric_mod("fapi.jar", "fabric-api", "0.92.2", vec![]),
+        ];
+        let r = run(&inst, &both, false);
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| matches!(&i.action, Some(Action::Disable { file }) if file == "fapi.jar"))
+        );
     }
 
     #[test]

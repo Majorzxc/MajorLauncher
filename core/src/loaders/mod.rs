@@ -1,4 +1,4 @@
-//! Загрузчики модов (раздел 5.3 ТЗ): Fabric, Forge, NeoForge.
+//! Загрузчики модов (раздел 5.3 ТЗ): Fabric, Quilt, Forge, NeoForge.
 //!
 //! Версия с загрузчиком — это ванильная версия плюс файлы загрузчика сверху:
 //! своё описание версии с `inheritsFrom` (его собирает [`crate::install`]),
@@ -8,6 +8,7 @@
 
 mod fabric;
 mod forge;
+mod quilt;
 
 use crate::cancel::Cancel;
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ pub enum Loader {
     #[default]
     Vanilla,
     Fabric,
+    Quilt,
     Forge,
     #[serde(rename = "neoforge")]
     NeoForge,
@@ -36,6 +38,7 @@ impl Loader {
         match self {
             Loader::Vanilla => "Ванилла",
             Loader::Fabric => "Fabric",
+            Loader::Quilt => "Quilt",
             Loader::Forge => "Forge",
             Loader::NeoForge => "NeoForge",
         }
@@ -45,6 +48,7 @@ impl Loader {
         match text.to_lowercase().as_str() {
             "vanilla" | "ванилла" => Some(Loader::Vanilla),
             "fabric" => Some(Loader::Fabric),
+            "quilt" => Some(Loader::Quilt),
             "forge" => Some(Loader::Forge),
             "neoforge" => Some(Loader::NeoForge),
             _ => None,
@@ -73,6 +77,7 @@ pub async fn versions(
     let mut list = match loader {
         Loader::Vanilla => Vec::new(),
         Loader::Fabric => fabric::versions(data, dl, game).await?,
+        Loader::Quilt => quilt::versions(data, dl, game).await?,
         Loader::Forge | Loader::NeoForge => forge::versions(data, dl, loader, game).await?,
     };
     // Рекомендованной нет — предлагаем последнюю стабильную, затем просто последнюю.
@@ -90,6 +95,7 @@ pub async fn games(data: &DataDir, dl: &Downloader, loader: Loader) -> Result<Ve
     match loader {
         Loader::Vanilla => Ok(Vec::new()),
         Loader::Fabric => fabric::games(data, dl).await,
+        Loader::Quilt => quilt::games(data, dl).await,
         Loader::Forge | Loader::NeoForge => forge::games(data, dl, loader).await,
     }
 }
@@ -99,6 +105,7 @@ pub fn version_id(loader: Loader, game: &str, version: &str) -> String {
     match loader {
         Loader::Vanilla => game.to_string(),
         Loader::Fabric => format!("fabric-loader-{version}-{game}"),
+        Loader::Quilt => format!("quilt-loader-{version}-{game}"),
         Loader::Forge => format!("{game}-forge-{version}"),
         Loader::NeoForge => format!("{game}-neoforge-{version}"),
     }
@@ -110,6 +117,19 @@ pub fn parse_version_id(id: &str) -> Option<(Loader, String, String)> {
     if let Some(rest) = id.strip_prefix("fabric-loader-") {
         let (version, game) = rest.split_once('-')?;
         return Some((Loader::Fabric, game.to_string(), version.to_string()));
+    }
+    if let Some(rest) = id.strip_prefix("quilt-loader-") {
+        // У беты дефис и внутри версии: `0.31.0-beta.6-26.1.2`.
+        let from = ["-beta.", "-pre."]
+            .iter()
+            .find_map(|m| rest.find(m))
+            .map_or(0, |i| i + 1);
+        let at = from + rest[from..].find('-')?;
+        return Some((
+            Loader::Quilt,
+            rest[at + 1..].to_string(),
+            rest[..at].to_string(),
+        ));
     }
     for (loader, sep) in [(Loader::NeoForge, "-neoforge-"), (Loader::Forge, "-forge-")] {
         if let Some((game, version)) = id.split_once(sep) {
@@ -184,6 +204,7 @@ pub async fn ensure(
     }
     let files = match loader {
         Loader::Fabric => fabric::install(data, dl, game, version, &id).await?,
+        Loader::Quilt => quilt::install(data, dl, game, version, &id).await?,
         _ => forge::install(data, dl, loader, game, version, &id, progress, cancel).await?,
     };
     write_marker(data, &id, &files)?;
@@ -282,6 +303,8 @@ mod tests {
         assert_eq!(Loader::parse("NeoForge"), Some(Loader::NeoForge));
         for (loader, game, version) in [
             (Loader::Fabric, "1.21.1", "0.16.10"),
+            (Loader::Quilt, "1.21.1", "0.30.2"),
+            (Loader::Quilt, "26.4-pre-1", "0.31.0-beta.6"),
             (Loader::Forge, "1.20.1", "47.4.0"),
             (Loader::NeoForge, "1.21.1", "21.1.77"),
         ] {
