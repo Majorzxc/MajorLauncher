@@ -54,6 +54,13 @@
     loader = entry.loader;
     loaderVersion = entry.loader_version ?? null;
   });
+  // Номера версий у загрузчиков совпадают (есть и Fabric 0.20.1, и Quilt
+  // 0.20.1): с новым загрузчиком версия выбирается заново.
+  function pickLoader(l: Loader) {
+    if (l === loader) return;
+    loader = l;
+    loaderVersion = l === entry.loader ? (entry.loader_version ?? null) : null;
+  }
   const loaderChanged = $derived(
     loader !== entry.loader || (loader !== "vanilla" && loaderVersion !== (entry.loader_version ?? null)),
   );
@@ -146,7 +153,7 @@
     <h3>Загрузчик модов</h3>
     <div class="chips" role="radiogroup" aria-label="Загрузчик модов">
       {#each LOADERS as l (l.id)}
-        <button class="chip" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => (loader = l.id)}>
+        <button class="chip" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => pickLoader(l.id)}>
           {l.id === "vanilla" ? "Ванилла" : l.title}
         </button>
       {/each}

@@ -8,7 +8,7 @@
 
 mod fabric;
 mod forge;
-mod quilt;
+pub(crate) mod quilt;
 
 use crate::cancel::Cancel;
 use std::path::PathBuf;

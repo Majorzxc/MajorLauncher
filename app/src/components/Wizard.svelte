@@ -113,6 +113,14 @@
       .map((b) => ({ value: b.id as string | null, label: b.quick ? "Быстрая игра" : `${b.name} · ${b.version}` })),
   ]);
 
+  // Номера версий у загрузчиков совпадают (есть и Fabric 0.20.1, и Quilt
+  // 0.20.1): с новым загрузчиком версия выбирается заново.
+  function pickLoader(l: Loader) {
+    if (l === loader) return;
+    loader = l;
+    loaderVersion = null;
+  }
+
   const canNext = $derived(
     step === 0 ||
       (step === 1 && !!version && (loader === "vanilla" || !!loaderVersion)) ||
@@ -184,7 +192,7 @@
       <div class="versions">
         <div class="loaders" role="radiogroup" aria-label="Загрузчик модов">
           {#each LOADERS as l (l.id)}
-            <button class="loader" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => (loader = l.id)}>
+            <button class="loader" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => pickLoader(l.id)}>
               <b>{l.title}</b><span class="muted">{l.hint}</span>
             </button>
           {/each}

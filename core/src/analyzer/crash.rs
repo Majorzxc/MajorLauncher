@@ -77,6 +77,8 @@ const FATAL: &[&str] = &[
     "Missing or unsupported mandatory dependencies",
     "Unsupported installed optional dependencies",
     "Failed to start FML",
+    "Crashed! The full crash report has been saved",
+    "Quilt Loader: Failed to load",
     "Loading errors encountered",
     "A fatal error has been detected by the Java Runtime Environment",
     "Exception in thread \"main\"",

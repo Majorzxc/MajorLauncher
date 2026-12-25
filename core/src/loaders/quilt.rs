@@ -137,6 +137,22 @@ fn sha1_of(bytes: &[u8]) -> Option<String> {
     (hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit())).then_some(hash)
 }
 
+/// Какой Fabric Loader заменяет эта версия Quilt: написано в её же jar.
+/// `None` — ещё не скачана.
+pub(crate) fn replaces_fabric(data: &DataDir, version: &str) -> Option<String> {
+    let rel = maven_path(&format!("org.quiltmc:quilt-loader:{version}"))?;
+    let file = std::fs::File::open(data.libraries().join(rel)).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let entry = zip.by_name("quilt.mod.json").ok()?;
+    let v: Value = serde_json::from_reader(entry).ok()?;
+    v["quilt_loader"]["provides"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"] == "fabricloader")
+        .and_then(|p| p["version"].as_str())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +200,26 @@ mod tests {
         assert_eq!(sha1_of(named.as_bytes()).as_deref(), Some(h));
         assert_eq!(sha1_of(b"<html>404</html>"), None);
         assert_eq!(sha1_of(b""), None);
+    }
+
+    #[test]
+    fn jar_names_the_fabric_it_replaces() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        assert_eq!(replaces_fabric(&data, "0.20.1"), None, "ещё не скачан");
+        let rel = maven_path("org.quiltmc:quilt-loader:0.20.1").unwrap();
+        let path = data.libraries().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("quilt.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(
+            br#"{"quilt_loader":{"id":"quilt_loader","provides":[{"id":"fabricloader","version":"0.14.22"}]}}"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert_eq!(replaces_fabric(&data, "0.20.1").as_deref(), Some("0.14.22"));
     }
 
     /// Настоящий сервер Quilt: `cargo test -- --ignored quilt_live`.

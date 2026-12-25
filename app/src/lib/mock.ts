@@ -878,7 +878,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       return (a.loader === "neoforge" ? ["1.20.1", "1.20.4", "1.21.1", "26.3"] : VERSIONS.map((v) => v.id).filter((v) => v !== "1.5.2")) as T;
     case "loader_versions": {
       await sleep(300);
-      const base = { fabric: ["0.19.5", "0.19.4", "0.16.10"], quilt: ["0.31.0-beta.6", "0.30.2", "0.30.1"], forge: ["52.1.2", "52.0.57", "51.0.33"], neoforge: ["21.1.257", "21.1.256-beta"] }[a.loader as "fabric"] ?? [];
+      const base = { fabric: ["0.20.1", "0.19.5", "0.16.10"], quilt: ["0.31.0-beta.6", "0.30.2", "0.30.1", "0.20.1"], forge: ["52.1.2", "52.0.57", "51.0.33"], neoforge: ["21.1.257", "21.1.256-beta"] }[a.loader as "fabric"] ?? [];
       return base.map((version) => ({ version, stable: !version.includes("beta"), recommended: version === base.find((x) => !x.includes("beta")) })) as T;
     }
     case "build_create": {

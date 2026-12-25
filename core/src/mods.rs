@@ -581,6 +581,11 @@ pub async fn report(dl: &Downloader, data: &DataDir, build: &str, online: bool) 
         updates: &updates,
         trusted: &trusted(data),
         library: &library,
+        fabric: instance
+            .loader_version
+            .as_deref()
+            .filter(|_| instance.loader == Loader::Quilt)
+            .and_then(|v| crate::loaders::quilt::replaces_fabric(data, v)),
         shaders,
         online: ids.answered && online,
     }))
@@ -614,6 +619,9 @@ pub struct Context<'a> {
     pub trusted: &'a HashSet<String>,
     /// Файл → (SHA-1 из каталога, версия): лежит из библиотеки.
     pub library: &'a HashMap<String, (String, String)>,
+    /// Какой Fabric Loader заменяет Quilt этой сборки (если это Quilt и он
+    /// уже скачан).
+    pub fabric: Option<String>,
     /// В сборке есть шейдеры.
     pub shaders: bool,
     pub online: bool,
@@ -781,7 +789,13 @@ pub fn check(cx: &Context) -> Report {
         let pool = if fit.is_empty() { &list } else { &fit };
         let keep = *pool
             .iter()
-            .max_by(|a, b| crate::loaders::compare_versions(&version_of(a), &version_of(b)))
+            .max_by(|a, b| {
+                // Версии равны — оставляем файл из каталога, а не его копию.
+                let from_catalog = |l: &Local| cx.library.contains_key(&l.file);
+                crate::loaders::compare_versions(&version_of(a), &version_of(b))
+                    .then_with(|| from_catalog(a).cmp(&from_catalog(b)))
+                    .then_with(|| b.file.len().cmp(&a.file.len()))
+            })
             .expect("в группе есть моды");
         let extra = list.into_iter().filter(|l| l.file != keep.file).collect();
         copies.push((keep, extra));
@@ -960,6 +974,22 @@ pub fn check(cx: &Context) -> Report {
                                     Some(Action::Loader),
                                 ));
                             }
+                        }
+                        // Моду Fabric на Quilt важна версия Fabric, которую Quilt заменяет.
+                        DepKind::Required
+                            if d.id == "fabricloader"
+                                && cx.fabric.as_ref().is_some_and(|v| !d.accepts(v)) =>
+                        {
+                            issues.push(issue(
+                                Level::Block,
+                                format!(
+                                    "«{name}» нужен Fabric Loader {}, а Quilt {} заменяет только {}. Выберите другую версию Quilt.",
+                                    d.ranges.join(" или "),
+                                    inst.loader_version.as_deref().unwrap_or_default(),
+                                    cx.fabric.as_deref().unwrap_or_default(),
+                                ),
+                                Some(Action::Loader),
+                            ));
                         }
                         DepKind::Required if SYSTEM.contains(&d.id.as_str()) => {}
                         // Нужный мод стоит, но не той версии.
@@ -1185,9 +1215,15 @@ pub fn check(cx: &Context) -> Report {
                 .expect("мод в списке")
         };
         let kept = info(keep);
+        // Одинаковые версии различаем по именам файлов.
+        let same = extra.iter().any(|l| info(l).version == kept.version);
+        let label = |m: &ModInfo| match same {
+            true => format!("«{}»", m.file),
+            false => m.version.clone(),
+        };
         let others = extra
             .iter()
-            .map(|l| info(l).version.as_str())
+            .map(|l| label(info(l)))
             .collect::<Vec<_>>()
             .join(", ");
         let count = extra.len() + 1;
@@ -1198,7 +1234,7 @@ pub fn check(cx: &Context) -> Report {
                     "«{}» стоит {count} раза. {} загрузит подходящую копию ({}), лишние ({others}) лучше выключить.",
                     kept.name,
                     inst.loader.title(),
-                    kept.version
+                    label(kept)
                 ),
             )
         } else {
@@ -1206,7 +1242,8 @@ pub fn check(cx: &Context) -> Report {
                 Level::Block,
                 format!(
                     "«{}» стоит {count} раза — с копиями игра не запустится. Оставьте {}, выключите {others}.",
-                    kept.name, kept.version
+                    kept.name,
+                    label(kept)
                 ),
             )
         };
@@ -1443,6 +1480,7 @@ mod tests {
             updates: &HashMap::new(),
             trusted: &HashSet::new(),
             library: &HashMap::new(),
+            fabric: None,
             shaders,
             online: false,
         })
@@ -1577,6 +1615,51 @@ mod tests {
         ];
         assert_eq!(blocks(&inst, &twice).len(), 1);
         assert_eq!(blocks(&fabric, &twice).len(), 0);
+
+        // Копия того же файла: версии равны, различаем по именам.
+        let same = [
+            fabric_mod("a — копия.jar", "a", "1.0", vec![]),
+            fabric_mod("a.jar", "a", "1.0", vec![]),
+        ];
+        let text = blocks(&inst, &same);
+        assert!(
+            text[0].contains("Оставьте «a.jar», выключите «a — копия.jar»"),
+            "{text:?}"
+        );
+
+        // Quilt 0.20.1 заменяет только Fabric Loader 0.14.22 (проверка автора).
+        let sodium = [fabric_mod(
+            "s.jar",
+            "sodium",
+            "0.8",
+            needs("fabricloader", ">=0.16.0"),
+        )];
+        let level = |fabric: &str| {
+            check(&Context {
+                instance: &inst,
+                local: &sodium,
+                known: &HashMap::new(),
+                unknown: &HashSet::new(),
+                updates: &HashMap::new(),
+                trusted: &HashSet::new(),
+                library: &HashMap::new(),
+                fabric: Some(fabric.into()),
+                shaders: false,
+                online: false,
+            })
+            .blocking()
+            .iter()
+            .map(|i| (i.text.clone(), i.action.clone()))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(level("0.19.5"), []);
+        let old = level("0.14.22");
+        assert!(
+            old.len() == 1
+                && old[0].0.contains("заменяет только 0.14.22")
+                && old[0].1 == Some(Action::Loader),
+            "{old:?}"
+        );
 
         let both = [
             quilt_mod("qfapi.jar", "quilted_fabric_api", vec![]),
@@ -1829,6 +1912,7 @@ mod tests {
                 updates: &updates,
                 trusted: &HashSet::new(),
                 library: &HashMap::new(),
+                fabric: None,
                 shaders: false,
                 online: true,
             })
@@ -1889,6 +1973,7 @@ mod tests {
                 updates: &HashMap::new(),
                 trusted,
                 library: &HashMap::new(),
+                fabric: None,
                 shaders: false,
                 online: true,
             })
@@ -1933,6 +2018,7 @@ mod tests {
             updates: &HashMap::new(),
             trusted: &HashSet::new(),
             library: &library,
+            fabric: None,
             shaders: false,
             online: true,
         });
