@@ -67,7 +67,7 @@ pub async fn optimize_build(
     id: String,
 ) -> CmdResult<Report> {
     let data = state.data()?;
-    state.ensure_idle(&id, "оптимизируйте её")?;
+    let _hold = state.hold(&data, &id, "идёт оптимизация", "оптимизируйте её")?;
     let (opts, game) = {
         let config = state.config.lock().unwrap();
         (config.get().optimize.clone(), config.get().game.clone())

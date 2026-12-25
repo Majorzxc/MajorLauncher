@@ -12,6 +12,7 @@ pub mod account;
 pub mod ai;
 pub mod analyzer;
 pub mod builds;
+pub mod busy;
 pub mod cancel;
 pub mod catalog;
 pub mod config;

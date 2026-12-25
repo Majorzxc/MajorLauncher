@@ -61,6 +61,22 @@
 
 {#if !builds.loaded}
   <!-- пусто: список сборок загружается -->
+{:else if !current && builds.error}
+  <!-- Не «сборок нет»: их просто не удалось прочитать. -->
+  <div class="empty card">
+    <Icon name="error" size={40} />
+    <h1>Список сборок не открылся</h1>
+    <p class="muted">{builds.error}</p>
+    <button class="btn btn-primary" onclick={() => refresh()}><Icon name="refresh" size={18} />Попробовать снова</button>
+  </div>
+{:else if !current && builds.broken.length}
+  <div class="empty card">
+    <Icon name="warning" size={40} />
+    <h1>Сборки не открываются</h1>
+    <p class="muted">Повреждены их описания, остальные файлы лаунчер не трогал.</p>
+    <button class="btn btn-primary" onclick={() => go("builds")}><Icon name="builds" size={18} />Что случилось</button>
+  </div>
+  <QuickPlay />
 {:else if !current}
   <div class="empty card" data-tour="home-empty">
     <Icon name="builds" size={40} />

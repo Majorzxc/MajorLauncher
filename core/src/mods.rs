@@ -178,8 +178,9 @@ struct MetaCache {
 
 /// 2 — вложенные jar по списку из описания мода (17.10.2026);
 /// 3 — подозрительный код (18.10.2026);
-/// 4 — пакеты классов для анализатора ошибок (01.11.2026).
-const META_VERSION: u32 = 4;
+/// 4 — пакеты классов для анализатора ошибок (01.11.2026);
+/// 5 — описание для каждого загрузчика, пакеты вложенных jar (25.12.2026).
+const META_VERSION: u32 = 5;
 
 fn read_meta_cache(path: &Path) -> MetaCache {
     let cache: MetaCache = read_json(path);
@@ -202,14 +203,30 @@ struct MetaEntry {
 }
 
 impl MetaEntry {
+    /// Jar — чужой файл, и внутри бывает что угодно. Сбой при его разборе не
+    /// должен ронять список модов всей сборки.
     fn read(path: &Path) -> Self {
-        let (malware, suspect) = crate::suspect::inspect(path);
+        let (malware, suspect) = guarded(path, crate::suspect::inspect).unwrap_or_else(|| {
+            let unchecked = Finding {
+                strength: Strength::Weak,
+                what: "код не удалось проверить".into(),
+                at: String::new(),
+            };
+            (None, vec![unchecked])
+        });
         Self {
-            meta: modmeta::read(path),
+            meta: guarded(path, modmeta::read).unwrap_or_default(),
             malware,
             suspect,
         }
     }
+}
+
+/// Прочитать jar так, чтобы паника внутри осталась внутри; `None` — она была.
+fn guarded<T>(path: &Path, read: impl FnOnce(&Path) -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(path)))
+        .inspect_err(|_| tracing::warn!("сбой при разборе {}", path.display()))
+        .ok()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -267,7 +284,9 @@ pub fn trust(data: &DataDir, sha1: &str) -> Result<()> {
 /// Прочитать моды сборки с диска: хеши, сведения из jar, вредоносный код.
 /// Работа с диском — вызывать вне асинхронного потока.
 pub fn local(data: &DataDir, build: &str) -> Result<Vec<Local>> {
-    let game_dir = Builds::new(data.clone()).game_dir(build)?;
+    let builds = Builds::new(data.clone());
+    let game_dir = builds.game_dir(build)?;
+    let loader = builds.get(build)?.loader;
     let files = content::files(&game_dir, Folder::Mods)?;
     let hashes = VerifyCache::load(data.verified());
     let meta_path = data.cache().join("mods-meta.json");
@@ -294,14 +313,17 @@ pub fn local(data: &DataDir, build: &str) -> Result<Vec<Local>> {
             size: f.size,
             modified: f.modified,
             sha1,
-            meta: entry.meta,
+            meta: entry.meta.for_loader(loader),
             malware: entry.malware,
             suspect: entry.suspect,
         });
     }
-    hashes.save()?;
-    if dirty {
-        write_json(&meta_path, &cache)?;
+    // Кэш — только для скорости: не записался — в следующий раз посчитаем снова.
+    if let Err(e) = hashes.save() {
+        tracing::warn!("кэш хешей не записался: {e}");
+    }
+    if dirty && let Err(e) = write_json(&meta_path, &cache) {
+        tracing::warn!("кэш сведений о модах не записался: {e}");
     }
     Ok(out)
 }
@@ -1373,8 +1395,7 @@ mod tests {
                     version: version.into(),
                     depends,
                 }],
-                provides: Vec::new(),
-                packages: Vec::new(),
+                ..Default::default()
             },
             malware: None,
             suspect: Vec::new(),
@@ -1406,6 +1427,94 @@ mod tests {
             shaders,
             online: false,
         })
+    }
+
+    /// Один кривой jar не ломает список модов сборки.
+    #[test]
+    fn odd_jar_does_not_break_the_list() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let loader = crate::builds::LoaderChoice {
+            loader: Loader::Fabric,
+            version: Some("0.16.10".into()),
+        };
+        let build = Builds::new(data.clone())
+            .create("T", "1.21.1", loader, None)
+            .unwrap();
+        let dir = data.instance(&build.id).join("mods");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (jar, entry, text) in [
+            ("good.jar", "fabric.mod.json", r#"{"id":"good"}"#),
+            ("odd1.jar", "fabric.mod.json", "[]"),
+            ("odd2.jar", "quilt.mod.json", r#"{"quilt_loader":"x"}"#),
+        ] {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(dir.join(jar)).unwrap());
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let found = local(&data, &build.id).unwrap();
+        assert_eq!(found.len(), 3);
+        let good = found.iter().find(|l| l.file == "good.jar").unwrap();
+        assert_eq!(good.meta.mods[0].id, "good");
+
+        // И паника при разборе одного файла остаётся его делом.
+        assert_eq!(guarded(&dir, |_| 7), Some(7));
+        assert_eq!(guarded(&dir, |_| -> u32 { panic!("проверка") }), None);
+    }
+
+    /// Inventory Totem и Collective — один jar под Fabric, Forge и NeoForge.
+    /// В сборке NeoForge им не нужен Fabric API (замечание автора 25.12.2026).
+    #[tokio::test]
+    async fn multi_loader_jar_needs_only_its_own_loader() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let toml = "[[mods]]\nmodId=\"inventorytotem\"\nversion=\"3.7\"\ndisplayName=\"Inventory Totem\"\n[[dependencies.inventorytotem]]\nmodId=\"collective\"\ntype=\"required\"\nversionRange=\"[1,)\"\n";
+        let fabric = r#"{"id":"inventorytotem","version":"3.7","depends":{"fabric-api":"*","collective":"*"}}"#;
+        let dl = Downloader::new(crate::download::DownloadOptions::default()).unwrap();
+        for (loader, version, want) in [
+            (Loader::NeoForge, "26.1.2.130", vec!["collective"]),
+            (Loader::Fabric, "0.19.3", vec!["fabric-api", "collective"]),
+        ] {
+            let choice = crate::builds::LoaderChoice {
+                loader,
+                version: Some(version.into()),
+            };
+            let build = Builds::new(data.clone())
+                .create("T", "26.1.2", choice, None)
+                .unwrap();
+            let dir = data.instance(&build.id).join("mods");
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut zip =
+                zip::ZipWriter::new(std::fs::File::create(dir.join("totem.jar")).unwrap());
+            for (name, text) in [
+                ("fabric.mod.json", fabric),
+                ("META-INF/neoforge.mods.toml", toml),
+                ("META-INF/mods.toml", toml),
+            ] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            let r = report(&dl, &data, &build.id, false).await.unwrap();
+            let mut asked: Vec<&str> = r
+                .issues
+                .iter()
+                .filter(|i| i.level == Level::Block)
+                .filter_map(|i| match &i.action {
+                    Some(Action::Search { query }) => Some(query.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let mut want = want;
+            asked.sort();
+            want.sort();
+            assert_eq!(asked, want, "{loader:?}: {:?}", r.issues);
+        }
     }
 
     #[test]

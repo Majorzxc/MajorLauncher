@@ -172,8 +172,17 @@
     gap: var(--s2);
     margin-bottom: var(--s3);
   }
+  /* В узком окне поле поиска занимает свою строку, а не сжимается до букв. */
+  .bar {
+    flex-wrap: wrap;
+  }
+  .bar .input {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
   .filters {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--s4);
     margin-bottom: var(--s3);
@@ -222,7 +231,7 @@
     white-space: nowrap;
   }
   .found {
-    flex: 1;
+    flex: 1 1 260px;
     min-width: 0;
   }
   .likes {

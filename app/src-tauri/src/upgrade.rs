@@ -29,7 +29,12 @@ pub async fn upgrade_run(
 ) -> CmdResult<Instance> {
     let data = state.data()?;
     // Миры копируются, пока игра их не пишет.
-    state.ensure_idle(&id, "переводите её")?;
+    let _hold = state.hold(
+        &data,
+        &id,
+        "она переводится на другую версию",
+        "переводите её",
+    )?;
     let old = Builds::new(data.clone()).get(&id).map_err(text)?;
     let task = crate::tasks::start(
         &app,

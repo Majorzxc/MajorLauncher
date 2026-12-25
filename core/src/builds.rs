@@ -18,6 +18,8 @@ use crate::paths::DataDir;
 
 const META: &str = ".majorlauncher.json";
 const COVER: &str = ".cover.png";
+/// Запись о сборке в корзине — в самой папке сборки.
+const TRASH_META: &str = ".trash.json";
 /// Сколько дней сборка лежит в корзине, прежде чем удалиться насовсем.
 pub const TRASH_DAYS: u64 = 30;
 /// Папка «Быстрой игры» — общей ванильной сборки, где версия выбирается при
@@ -183,8 +185,45 @@ struct GroupsFile {
     groups: Vec<String>,
 }
 
+/// Сборка, которую не открыть: её описание испорчено, и запасная копия тоже.
+/// Папка с мирами и модами при этом цела.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Broken {
+    /// Имя папки (у архивной — архива).
+    pub id: String,
+    pub archived: bool,
+    pub error: String,
+}
+
+/// Где ещё, кроме рабочих сборок, лежат моды.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Archive,
+    Trash,
+    /// Папка сборки, которую не открыть (описание испорчено), и «Быстрая игра».
+    Other,
+}
+
+/// Сборка не на виду: в архиве (`path` — zip), в корзине или испорченная.
+pub(crate) struct Shelf {
+    pub name: String,
+    pub place: Place,
+    pub path: PathBuf,
+}
+
 pub struct Builds {
     data: DataDir,
+}
+
+/// Описание сборки правят окно, закрывшаяся игра (время в игре) и фоновые
+/// обновления — без замка две правки сразу затирали бы друг друга. Держится на
+/// всё «прочитать — поменять — записать».
+static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn edit_lock() -> std::sync::MutexGuard<'static, ()> {
+    EDIT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn not_quick(id: &str) -> Result<()> {
@@ -209,19 +248,25 @@ impl Builds {
     }
 
     /// Все сборки: рабочие и архивные. Папки, созданные `mlcli` без описания,
-    /// подхватываются как сборки, если такая версия игры уже скачана.
+    /// подхватываются как сборки, если такая версия игры уже скачана. Сборка с
+    /// испорченным описанием остальных не прячет — она в [`Builds::broken`].
     pub fn list(&self) -> Result<Vec<Entry>> {
         let mut out = Vec::new();
         for dir in subdirs(&self.data.instances())? {
             let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
-            let instance = match read_meta(&dir)? {
-                Some(i) => i,
-                None => match self.adopt(&id, &dir)? {
-                    Some(i) => i,
-                    None => continue,
+            let instance = match read_meta(&dir) {
+                Ok(Some(i)) => i,
+                Ok(None) => match self.adopt(&id, &dir) {
+                    Ok(Some(i)) => i,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        tracing::warn!("папка {id} не подхватилась как сборка: {e}");
+                        continue;
+                    }
                 },
+                Err(_) => continue,
             };
             out.push(Entry {
                 has_cover: dir.join(COVER).exists(),
@@ -233,8 +278,9 @@ impl Builds {
             });
         }
         for meta in files_with_ext(&self.data.archive(), "json")? {
-            let bytes = std::fs::read(&meta).at(&meta)?;
-            let m: ArchiveMeta = json(&bytes, "описание архивной сборки")?;
+            let Ok(m) = read_archive_meta(&meta) else {
+                continue;
+            };
             out.push(Entry {
                 has_cover: meta.with_extension("png").exists(),
                 instance: m.instance,
@@ -243,6 +289,32 @@ impl Builds {
                 mods: None,
                 legacy: false,
             });
+        }
+        Ok(out)
+    }
+
+    /// Сборки, которых нет в [`Builds::list`]: их описание не читается.
+    pub fn broken(&self) -> Result<Vec<Broken>> {
+        let name = |path: &Path, archived: bool, error: Error| Broken {
+            id: path
+                .file_stem()
+                .filter(|_| archived)
+                .or(path.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            archived,
+            error: error.to_string(),
+        };
+        let mut out = Vec::new();
+        for dir in subdirs(&self.data.instances())? {
+            if let Err(e) = read_meta(&dir) {
+                out.push(name(&dir, false, e));
+            }
+        }
+        for meta in files_with_ext(&self.data.archive(), "json")? {
+            if let Err(e) = read_archive_meta(&meta) {
+                out.push(name(&meta, true, e));
+            }
         }
         Ok(out)
     }
@@ -316,13 +388,20 @@ impl Builds {
         let dir = self.data.instance(&id);
         std::fs::create_dir_all(&dir).at(&dir)?;
         write_meta(&dir, &instance)?;
-        self.remember_group(instance.group.as_deref())?;
+        // Сборка уже есть: ошибка дальше — не повод считать, что её не создали
+        // (игрок нажал бы ещё раз и получил вторую).
+        if let Err(e) = self.remember_group(instance.group.as_deref()) {
+            tracing::warn!("группа сборки «{}» не запомнилась: {e}", instance.name);
+        }
         // Ресурспаки и шейдеры «во всех сборках» — сразу, не дожидаясь запуска.
-        crate::library::Library::new(&self.data).link_into(&id, &dir)?;
+        if let Err(e) = crate::library::Library::new(&self.data).link_into(&id, &dir) {
+            tracing::warn!("паки в «{}» лягут при запуске: {e}", instance.name);
+        }
         Ok(instance)
     }
 
     pub fn update(&self, id: &str, patch: Patch) -> Result<Instance> {
+        let _lock = edit_lock();
         let mut instance = self.get(id)?;
         if let Some(name) = patch.name {
             instance.name = clean_name(&name)?;
@@ -366,6 +445,7 @@ impl Builds {
         loader_version: Option<String>,
         pinned_mods: Vec<String>,
     ) -> Result<Instance> {
+        let _lock = edit_lock();
         let mut instance = self.get(id)?;
         instance.version = version.to_string();
         instance.loader = loader;
@@ -377,6 +457,7 @@ impl Builds {
 
     /// Закрепить мод (id проекта Modrinth): «Обновить всё» его пропускает.
     pub fn pin_mod(&self, id: &str, project: &str, pinned: bool) -> Result<Instance> {
+        let _lock = edit_lock();
         let mut instance = self.get(id)?;
         instance.pinned_mods.retain(|p| p != project);
         if pinned {
@@ -390,6 +471,7 @@ impl Builds {
     /// (0 — игра только началась). Сборку могли удалить, пока шла игра, —
     /// тогда отмечать нечего, время останется в общей статистике.
     pub fn record_play(&self, id: &str, start: u64, seconds: u64) -> Result<()> {
+        let _lock = edit_lock();
         let dir = self.data.instance(id);
         let Some(mut instance) = read_meta(&dir)? else {
             return Ok(());
@@ -413,6 +495,7 @@ impl Builds {
         if version.is_empty() {
             return Err(Error::Other("не выбрана версия игры".into()));
         }
+        let _lock = edit_lock();
         let dir = self.data.instance(QUICK_ID);
         let instance = match read_meta(&dir)? {
             Some(mut i) => {
@@ -479,12 +562,49 @@ impl Builds {
             deleted_at,
             size: 0,
         };
-        let path = target.join(".trash.json");
-        std::fs::write(
-            &path,
-            serde_json::to_vec_pretty(&entry).expect("сериализуется"),
+        crate::paths::write_atomic(
+            &target.join(TRASH_META),
+            &serde_json::to_vec_pretty(&entry).expect("сериализуется"),
         )
-        .at(&path)
+    }
+
+    /// Все сборки, кроме рабочих. По папкам и архивам, а не по описаниям:
+    /// моды сборки с испорченным описанием тоже нужны.
+    pub(crate) fn shelves(&self) -> Result<Vec<Shelf>> {
+        let folder = |p: &Path| {
+            p.file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let mut out = Vec::new();
+        for path in files_with_ext(&self.data.archive(), "zip")? {
+            let meta = read_archive_meta(&path.with_extension("json"));
+            out.push(Shelf {
+                name: meta.map_or_else(|_| folder(&path), |m| m.instance.name),
+                place: Place::Archive,
+                path,
+            });
+        }
+        for path in subdirs(&self.data.trash())? {
+            out.push(Shelf {
+                name: read_trash_entry(&path).map_or_else(|| folder(&path), |e| e.instance.name),
+                place: Place::Trash,
+                path,
+            });
+        }
+        for path in subdirs(&self.data.instances())? {
+            let name = match read_meta(&path) {
+                Ok(Some(i)) if !i.quick => continue,
+                Ok(Some(i)) => i.name,
+                _ => folder(&path),
+            };
+            out.push(Shelf {
+                name,
+                place: Place::Other,
+                path,
+            });
+        }
+        Ok(out)
     }
 
     /// Содержимое корзины; заодно удаляет то, что пролежало дольше `days` дней.
@@ -492,7 +612,7 @@ impl Builds {
         self.purge_expired(days)?;
         let mut out = Vec::new();
         for dir in subdirs(&self.data.trash())? {
-            if let Some(mut entry) = read_trash_entry(&dir)? {
+            if let Some(mut entry) = read_trash_entry(&dir) {
                 entry.size = dir_size(&dir);
                 out.push(entry);
             }
@@ -504,12 +624,12 @@ impl Builds {
     /// Вернуть из корзины. Если имя папки за это время заняли — берём свободное.
     pub fn restore(&self, trash_id: &str) -> Result<Instance> {
         let dir = self.data.trash().join(trash_id);
-        let entry = read_trash_entry(&dir)?.ok_or_else(|| Error::BuildNotFound(trash_id.into()))?;
+        let entry = read_trash_entry(&dir).ok_or_else(|| Error::BuildNotFound(trash_id.into()))?;
         let id = self.free_id(&entry.instance.id)?;
         let target = self.data.instance(&id);
         std::fs::create_dir_all(self.data.instances()).at(&self.data.instances())?;
         std::fs::rename(&dir, &target).at(&dir)?;
-        let _ = std::fs::remove_file(target.join(".trash.json"));
+        let _ = std::fs::remove_file(target.join(TRASH_META));
         let instance = Instance {
             id,
             ..entry.instance
@@ -545,10 +665,14 @@ impl Builds {
         let limit = now().saturating_sub(days * 24 * 60 * 60);
         let mut removed = 0;
         for dir in subdirs(&self.data.trash())? {
-            if let Some(entry) = read_trash_entry(&dir)?
+            if let Some(entry) = read_trash_entry(&dir)
                 && entry.deleted_at < limit
             {
-                std::fs::remove_dir_all(&dir).at(&dir)?;
+                // Одна занятая папка не прячет всю корзину: удалится в другой раз.
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    tracing::warn!("{} не удалилась из корзины: {e}", dir.display());
+                    continue;
+                }
                 self.forget_snapshots(&entry.trash_id);
                 removed += 1;
             }
@@ -578,12 +702,10 @@ impl Builds {
             archived_at: now(),
             size,
         };
-        let meta_path = archive.join(format!("{id}.json"));
-        std::fs::write(
-            &meta_path,
-            serde_json::to_vec_pretty(&meta).expect("сериализуется"),
-        )
-        .at(&meta_path)?;
+        crate::paths::write_atomic(
+            &archive.join(format!("{id}.json")),
+            &serde_json::to_vec_pretty(&meta).expect("сериализуется"),
+        )?;
         std::fs::remove_dir_all(&dir).at(&dir)
     }
 
@@ -591,8 +713,10 @@ impl Builds {
     pub fn unarchive(&self, id: &str) -> Result<Instance> {
         let archive = self.data.archive();
         let meta_path = archive.join(format!("{id}.json"));
-        let bytes = std::fs::read(&meta_path).map_err(|_| Error::BuildNotFound(id.into()))?;
-        let meta: ArchiveMeta = json(&bytes, "описание архивной сборки")?;
+        if !meta_path.exists() {
+            return Err(Error::BuildNotFound(id.into()));
+        }
+        let meta = read_archive_meta(&meta_path)?;
         // Своё имя занимает только собственный архив — его и распаковываем.
         // Другое берём, лишь если такую папку за это время создали заново.
         let new_id = if self.data.instance(id).exists() {
@@ -608,6 +732,11 @@ impl Builds {
             ..meta.instance
         };
         write_meta(&dir, &instance)?;
+        // Не вышло — моды на месте, просто отдельными копиями.
+        let home = crate::launch::home_dir(&self.data, &instance);
+        if let Err(e) = crate::library::Library::new(&self.data).relink(&home) {
+            tracing::warn!("моды из архива не связались с библиотекой: {e}");
+        }
         for path in [zip_path, meta_path, archive.join(format!("{id}.png"))] {
             let _ = std::fs::remove_file(path);
         }
@@ -705,10 +834,11 @@ impl Builds {
 
     fn read_groups(&self) -> Result<GroupsFile> {
         let path = self.data.root().join("groups.json");
-        match std::fs::read(&path) {
-            Ok(bytes) => json(&bytes, "список групп"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GroupsFile::default()),
-            Err(e) => Err(e).at(&path),
+        match crate::paths::read_safe(&path, "список групп") {
+            // Испорченный список (он отложен рядом) — не беда: группы сборок
+            // видны по самим сборкам, пропадут только пустые.
+            Err(Error::Json { .. }) => Ok(GroupsFile::default()),
+            other => Ok(other?.unwrap_or_default()),
         }
     }
 
@@ -739,32 +869,55 @@ impl Builds {
 }
 
 fn read_meta(dir: &Path) -> Result<Option<Instance>> {
-    let path = dir.join(META);
-    match std::fs::read(&path) {
-        Ok(bytes) => json(&bytes, &format!("описание сборки {}", dir.display())).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).at(&path),
-    }
+    let what = format!("описание сборки {}", dir.display());
+    crate::paths::read_safe(&dir.join(META), &what)
 }
 
 fn write_meta(dir: &Path, instance: &Instance) -> Result<()> {
-    let path = dir.join(META);
-    let tmp = dir.join(".majorlauncher.json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(instance).expect("сериализуется"),
+    crate::paths::write_safe(
+        &dir.join(META),
+        &serde_json::to_vec_pretty(instance).expect("сериализуется"),
     )
-    .at(&tmp)?;
-    std::fs::rename(&tmp, &path).at(&path)
 }
 
-fn read_trash_entry(dir: &Path) -> Result<Option<TrashEntry>> {
-    let path = dir.join(".trash.json");
-    match std::fs::read(&path) {
-        Ok(bytes) => json(&bytes, "описание сборки в корзине").map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).at(&path),
+/// Запись о сборке в корзине. Она не читается или не успела появиться (свет
+/// выключили между переездом папки и записью) — всё нужное есть в имени папки
+/// и в описании самой сборки.
+fn read_trash_entry(dir: &Path) -> Option<TrashEntry> {
+    let written = std::fs::read(dir.join(TRASH_META)).ok();
+    if let Some(entry) = written.and_then(|b| json(&b, "сборка в корзине").ok()) {
+        return Some(entry);
     }
+    let trash_id = dir.file_name()?.to_str()?.to_string();
+    let deleted_at = trash_id.rsplit_once("__")?.1.parse().ok()?;
+    let instance = read_meta(dir).ok()??;
+    Some(TrashEntry {
+        trash_id,
+        instance,
+        deleted_at,
+        size: 0,
+    })
+}
+
+/// Описание архивной сборки. Не читается — берём то, что лежит в самом архиве.
+fn read_archive_meta(path: &Path) -> Result<ArchiveMeta> {
+    let bytes = std::fs::read(path).at(path)?;
+    let broken = match json(&bytes, "описание архивной сборки") {
+        Ok(meta) => return Ok(meta),
+        Err(e) => e,
+    };
+    let zip_path = path.with_extension("zip");
+    let inside = || -> Option<ArchiveMeta> {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&zip_path).ok()?).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(META).ok()?, &mut bytes).ok()?;
+        Some(ArchiveMeta {
+            instance: json(&bytes, "описание сборки").ok()?,
+            archived_at: 0,
+            size: std::fs::metadata(&zip_path).ok()?.len(),
+        })
+    };
+    inside().ok_or(broken)
 }
 
 fn subdirs(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1132,6 +1285,88 @@ mod tests {
             .join("level.dat");
         assert_eq!(std::fs::read(level).unwrap(), vec![7u8; 4096]);
         assert_eq!(b.list().unwrap()[0].state, State::Active);
+    }
+
+    /// Одно испорченное описание не прячет остальные сборки.
+    #[test]
+    fn broken_build_does_not_hide_others() {
+        let (_d, b) = builds();
+        let make = |name: &str| {
+            b.create(name, "1.21.1", LoaderChoice::default(), None)
+                .unwrap()
+                .id
+        };
+        let (a, c) = (make("A"), make("C"));
+        let meta = |id: &str| b.data.instance(id).join(META);
+        let ids = || -> Vec<String> {
+            b.list()
+                .unwrap()
+                .into_iter()
+                .map(|e| e.instance.id)
+                .collect()
+        };
+
+        // Пустой файл после отключения света — сборка возвращается из копии.
+        std::fs::write(meta(&a), b"").unwrap();
+        assert_eq!(ids(), [a.clone(), c.clone()]);
+        assert!(b.broken().unwrap().is_empty());
+
+        // Испорчена и копия — остальные видны, а эта названа вместе с причиной.
+        std::fs::write(meta(&a), b"").unwrap();
+        std::fs::write(b.data.instance(&a).join(".majorlauncher.json.bak"), b"{").unwrap();
+        assert_eq!(ids(), [c.as_str()]);
+        let broken = b.broken().unwrap();
+        assert_eq!((broken.len(), broken[0].id.as_str()), (1, a.as_str()));
+        assert!(!broken[0].archived && broken[0].error.contains("описание сборки"));
+        b.groups().unwrap();
+
+        // Испорченный список групп — тоже не помеха.
+        std::fs::write(b.data.root().join("groups.json"), b"{").unwrap();
+        assert!(b.groups().unwrap().is_empty());
+        b.add_group("Серверы").unwrap();
+        assert_eq!(b.groups().unwrap(), ["Серверы"]);
+        // И испорченная библиотека не мешает создать сборку.
+        std::fs::create_dir_all(b.data.root().join("library")).unwrap();
+        std::fs::write(b.data.root().join("library/library.json"), b"{").unwrap();
+        let d = make("D");
+        assert_eq!(ids(), [c, d]);
+    }
+
+    #[test]
+    fn broken_trash_and_archive_records_are_rebuilt() {
+        let (_d, b) = builds();
+        let make = |name: &str| {
+            b.create(name, "1.21.1", LoaderChoice::default(), None)
+                .unwrap()
+                .id
+        };
+        let (gone, whole) = (make("Удалённая"), make("Вторая"));
+        b.trash(&gone).unwrap();
+        b.trash(&whole).unwrap();
+        for dir in subdirs(&b.data.trash()).unwrap() {
+            if dir.to_string_lossy().contains(&gone) {
+                std::fs::write(dir.join(TRASH_META), b"").unwrap();
+            }
+        }
+        let trash = b.trash_list(TRASH_DAYS).unwrap();
+        assert_eq!(trash.len(), 2);
+        let entry = trash.iter().find(|t| t.instance.id == gone).unwrap();
+        assert!(entry.deleted_at > 1_700_000_000, "дата — из имени папки");
+        assert_eq!(b.restore(&entry.trash_id).unwrap().name, "Удалённая");
+
+        b.archive(&gone).unwrap();
+        let record = b.data.archive().join(format!("{gone}.json"));
+        std::fs::write(&record, b"").unwrap();
+        let list = b.list().unwrap();
+        assert_eq!(list[0].instance.name, "Удалённая");
+        assert!(list[0].archive_size.unwrap() > 0);
+        assert_eq!(b.unarchive(&gone).unwrap().name, "Удалённая");
+
+        // Нет и самого архива — сборка названа среди испорченных.
+        std::fs::write(b.data.archive().join("lost.json"), b"{").unwrap();
+        let broken = b.broken().unwrap();
+        assert_eq!((broken[0].id.as_str(), broken[0].archived), ("lost", true));
+        assert_eq!(b.list().unwrap().len(), 1);
     }
 
     #[test]

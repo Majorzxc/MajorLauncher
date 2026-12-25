@@ -1,8 +1,8 @@
 //! Снапшоты сборки: список, «Сделать снапшот», откат, удаление. Снапшот перед
 //! изменением сборки делают сами команды изменений через [`before`].
 
-use majorlauncher_core::DataDir;
 use majorlauncher_core::snapshots::{self, Info};
+use majorlauncher_core::{DataDir, busy};
 use tauri::State;
 
 use crate::builds::blocking;
@@ -44,6 +44,8 @@ pub async fn snapshots_list(state: State<'_, AppState>, id: String) -> CmdResult
 #[tauri::command]
 pub async fn snapshot_take(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let data = state.data()?;
+    // Во время игры можно, а пока сборку меняют — вышла бы смесь.
+    let _hold = busy::build(&data, &id, "делается снапшот").map_err(text)?;
     blocking(move || {
         snapshots::take(&data, &id, "сделан вручную", true)
             .map(|_| ())
@@ -61,7 +63,7 @@ pub async fn snapshot_restore(
     snapshot: String,
 ) -> CmdResult<()> {
     let data = state.data()?;
-    state.ensure_idle(&id, "откатите её")?;
+    let _hold = state.hold(&data, &id, "идёт откат", "откатите её")?;
     blocking(move || snapshots::restore(&data, &id, &snapshot).map_err(text)).await
 }
 
@@ -72,5 +74,6 @@ pub async fn snapshot_delete(
     snapshot: String,
 ) -> CmdResult<()> {
     let data = state.data()?;
+    let _hold = busy::build(&data, &id, "удаляется снапшот").map_err(text)?;
     blocking(move || snapshots::delete(&data, &id, &snapshot).map_err(text)).await
 }

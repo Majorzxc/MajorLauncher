@@ -55,7 +55,9 @@
 />
 
 <div class="select" class:shrink bind:this={root}>
+  <!-- type="button": внутри формы обычная кнопка отправляла бы её. -->
   <button
+    type="button"
     class="trigger"
     aria-haspopup="listbox"
     aria-expanded={open}
@@ -79,7 +81,7 @@
     >
       {#each options as o, i (i)}
         <li>
-          <button role="option" aria-selected={o.value === value} title={o.label} onclick={() => pick(o.value)}>
+          <button type="button" role="option" aria-selected={o.value === value} title={o.label} onclick={() => pick(o.value)}>
             <span class="grow">{o.label}</span>
             {#if o.value === value}<Icon name="check" size={16} />{/if}
           </button>

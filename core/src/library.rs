@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::builds::now;
 use crate::content::Folder;
-use crate::error::{Error, IoContext, Result, json};
+use crate::error::{Error, IoContext, Result};
 use crate::paths::DataDir;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,9 @@ pub struct Item {
     /// Откуда файл: проект и версия на Modrinth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    /// С какого времени мод не нужен ни одной сборке (секунды с 1970 года).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_since: Option<u64>,
 }
 
 /// Файл из каталога Modrinth.
@@ -83,18 +86,14 @@ impl Library {
 
     fn load(&self) -> Result<LibraryFile> {
         let meta = self.root.join("library.json");
-        match std::fs::read(&meta) {
-            Ok(bytes) => json(&bytes, "библиотека"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LibraryFile::default()),
-            Err(e) => Err(e).at(&meta),
-        }
+        Ok(crate::paths::read_safe(&meta, "библиотека")?.unwrap_or_default())
     }
 
     fn save(&self, file: &LibraryFile) -> Result<()> {
         let meta = self.root.join("library.json");
         let text = serde_json::to_vec_pretty(file).expect("библиотека сериализуется");
-        // Через временный файл: битый library.json не даёт создать ни одной сборки.
-        crate::paths::write_atomic(&meta, &text)
+        // С запасной копией: без library.json не видно, какие паки в каких сборках.
+        crate::paths::write_safe(&meta, &text)
     }
 
     pub fn list(&self) -> Result<Vec<Item>> {
@@ -130,6 +129,7 @@ impl Library {
             all_builds: true,
             builds: Vec::new(),
             source: None,
+            idle_since: None,
         };
         lib.items.push(item.clone());
         self.save(&lib)?;
@@ -215,38 +215,40 @@ impl Library {
         self.path(folder, file)
     }
 
-    /// Записать скачанный из каталога файл (он уже лежит в библиотеке).
-    pub(crate) fn register(&self, folder: Folder, file: &str, source: Source) -> Result<Item> {
+    /// Записать скачанные из каталога файлы (они уже лежат в библиотеке). Все
+    /// сразу, одной записью: в сборке из каталога модов сотни.
+    pub(crate) fn register(&self, folder: Folder, files: Vec<(String, Source)>) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
         let _lock = edit_lock();
         let mut lib = self.load()?;
-        let path = self.path(folder, file);
-        let size = std::fs::metadata(&path).at(&path)?.len();
-        let item = match lib
-            .items
-            .iter_mut()
-            .find(|i| i.folder == folder && i.file == file)
-        {
-            Some(item) => {
-                item.size = size;
-                item.source = Some(source);
-                item.clone()
-            }
-            None => {
-                let item = Item {
+        for (file, source) in files {
+            let path = self.path(folder, &file);
+            let size = std::fs::metadata(&path).at(&path)?.len();
+            match lib
+                .items
+                .iter_mut()
+                .find(|i| i.folder == folder && i.file == file)
+            {
+                Some(item) => {
+                    item.size = size;
+                    item.source = Some(source);
+                    item.idle_since = None;
+                }
+                None => lib.items.push(Item {
                     folder,
-                    file: file.to_string(),
+                    file,
                     size,
                     added: now(),
                     all_builds: false,
                     builds: Vec::new(),
                     source: Some(source),
-                };
-                lib.items.push(item.clone());
-                item
+                    idle_since: None,
+                }),
             }
-        };
-        self.save(&lib)?;
-        Ok(item)
+        }
+        self.save(&lib)
     }
 
     /// Забрать файл из сборки в библиотеку (перенос): мод убран из сборки, но
@@ -283,10 +285,124 @@ impl Library {
             all_builds: false,
             builds: Vec::new(),
             source: None,
+            idle_since: None,
         };
         lib.items.push(item.clone());
         self.save(&lib)?;
         Ok(item)
+    }
+
+    /// Файлы модов, которых нет в списке библиотеки: установка оборвалась
+    /// между скачиванием и записью.
+    pub(crate) fn lost_mods(&self) -> Result<Vec<PathBuf>> {
+        let dir = self.root.join(Folder::Mods.dir());
+        let known: std::collections::HashSet<String> = self
+            .load()?
+            .items
+            .into_iter()
+            .filter(|i| i.folder == Folder::Mods)
+            .map(|i| i.file.to_lowercase())
+            .collect();
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).at(&dir),
+        };
+        Ok(read
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".jar") && !known.contains(&name)
+            })
+            .map(|e| e.path())
+            .collect())
+    }
+
+    /// Отметить моды, которые не нужны ни одной сборке, и убрать те из
+    /// каталога, что не нужны дольше `days` дней (0 — не убирать). Свои файлы
+    /// остаются всегда: скачать их снова неоткуда. `lost` — потерянные файлы,
+    /// их пора записать. Возвращает убранное.
+    pub(crate) fn tidy_mods(
+        &self,
+        needed: impl Fn(&str) -> bool,
+        lost: Vec<Item>,
+        days: u32,
+    ) -> Result<Vec<Item>> {
+        let _lock = edit_lock();
+        let mut lib = self.load()?;
+        let before = lib.items.clone();
+        for item in lost {
+            if !lib
+                .items
+                .iter()
+                .any(|i| i.folder == item.folder && i.file == item.file)
+            {
+                lib.items.push(item);
+            }
+        }
+        let now = now();
+        let term = u64::from(days) * 24 * 60 * 60;
+        let mut gone = Vec::new();
+        lib.items.retain_mut(|i| {
+            if i.folder != Folder::Mods {
+                return true;
+            }
+            if needed(&i.file) {
+                i.idle_since = None;
+                return true;
+            }
+            // Часы перевели назад — срок считается заново.
+            let since = i.idle_since.filter(|t| *t <= now).unwrap_or(now);
+            i.idle_since = Some(since);
+            if days == 0 || i.source.is_none() || now - since < term {
+                return true;
+            }
+            let path = self.path(i.folder, &i.file);
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!("{} не удалился из библиотеки: {e}", path.display());
+                    true
+                }
+                _ => {
+                    gone.push(i.clone());
+                    false
+                }
+            }
+        });
+        if lib.items != before {
+            self.save(&lib)?;
+        }
+        Ok(gone)
+    }
+
+    /// Файлы, распакованные из архива, — снова жёсткими ссылками на
+    /// библиотеку. Иначе мод занимал бы место дважды, а в библиотеке
+    /// числился бы ненужным.
+    pub(crate) fn relink(&self, game_dir: &Path) -> Result<usize> {
+        let mut linked = 0;
+        for item in self.load()?.items {
+            let from = self.path(item.folder, &item.file);
+            let Ok(meta) = std::fs::metadata(&from) else {
+                continue;
+            };
+            for name in [item.file.clone(), format!("{}.disabled", item.file)] {
+                let to = game_dir.join(item.folder.dir()).join(name);
+                let same_size = std::fs::metadata(&to).is_ok_and(|m| m.len() == meta.len());
+                if !same_size || is_same(&meta, &to) {
+                    continue;
+                }
+                // Имя и размер — ещё не тот же файл.
+                let (a, b) = (
+                    crate::verify::sha1_file(&from)?,
+                    crate::verify::sha1_file(&to)?,
+                );
+                if a == b {
+                    crate::install::link_file(&from, &to)?;
+                    linked += 1;
+                }
+            }
+        }
+        Ok(linked)
     }
 
     /// Убрать файл из библиотеки совсем (вредоносный код).
@@ -497,7 +613,7 @@ mod tests {
             version_number: "0.6".into(),
             sha1: "aaaa".into(),
         };
-        lib.register(Folder::Mods, "sodium.jar", source("v1"))
+        lib.register(Folder::Mods, vec![("sodium.jar".into(), source("v1"))])
             .unwrap();
         // Та же версия — заменить испорченный файл.
         assert_eq!(

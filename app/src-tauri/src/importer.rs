@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use majorlauncher_core::Instance;
 use majorlauncher_core::importer::{self, Found, Request};
+use majorlauncher_core::{Instance, busy};
 use tauri::{AppHandle, State};
 
 use crate::builds::blocking;
@@ -40,6 +40,7 @@ pub async fn import_run(
     request: Request,
 ) -> CmdResult<Instance> {
     let data = state.data()?;
+    let _hold = busy::shared(&data, "импортируется сборка").map_err(text)?;
     let task = crate::tasks::start(
         &app,
         format!("Импорт «{}»", request.name),

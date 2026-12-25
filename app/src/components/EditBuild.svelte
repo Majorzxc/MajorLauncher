@@ -131,9 +131,11 @@
     margin: 2px 0 var(--s2);
     font-size: var(--fs-14);
   }
+  /* Отделены от готовых обложек, иначе читаются как ещё одна картинка. */
   .buttons {
     display: flex;
     gap: var(--s2);
+    margin-top: var(--s4);
   }
   .field {
     display: flex;

@@ -8,7 +8,7 @@ fn index() -> ModIndex {
                 name: name.into(),
                 file: file.into(),
                 enabled: true,
-                update: None,
+                ..Default::default()
             },
             packages.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
         )
@@ -133,7 +133,7 @@ fn many_mods_missing_one_dependency_is_one_finding() {
             name: "Fabric API".into(),
             file: "fabric-api.jar".into(),
             enabled: false,
-            update: None,
+            ..Default::default()
         },
         vec![],
     )]);
@@ -225,60 +225,700 @@ fn memory_driver_and_noise() {
 #[test]
 fn warnings_are_counted_and_not_critical_without_crash() {
     let a = run(
-        "[Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2046ms or 40 ticks behind
-[Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2046ms or 40 ticks behind
-[Render thread/ERROR]: Couldn't load mru pack metadata: com.google.gson.stream.MalformedJsonException
-[main/WARN]: @Mixin target snownee.jade.impl.BlockAccessorImpl was not found underlay.client.jade.mixins.json:BlockAccessorImplMixin from mod underlay",
+        "[20:43:50] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2046ms or 40 ticks behind
+[20:44:09] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 9571ms or 191 ticks behind
+[20:44:50] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2613ms or 52 ticks behind",
         false,
     );
     assert!(a.critical.is_empty());
-    let lag = a
-        .warnings
-        .iter()
-        .find(|f| f.rule == "cant_keep_up")
-        .unwrap();
-    assert_eq!(lag.count, 2);
-    assert!(
-        a.warnings
-            .iter()
-            .any(|f| f.title == "Ресурспак «mru» не загрузился")
+    assert_eq!(a.warnings.len(), 1);
+    assert_eq!(a.warnings[0].count, 3);
+    assert!(a.warnings[0].text.contains("до 9571 мс"), "самое большое");
+    // Один рывок при входе в мир есть у всех.
+    let a = run(
+        "[20:43:50] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 3462ms or 69 ticks behind",
+        false,
     );
+    assert!(a.warnings.is_empty(), "{a:?}");
+}
+
+/// Строки из логов автора, которые есть в каждой нормальной игре.
+const NOISE: &str = "[20:20:45] [main/INFO]: Found graphics adapter: AdapterInfo{vendor=NVIDIA, openglIcdFilePath='C:\\Windows\\System32\\DriverStore\\FileRepository\\nv.inf\\nvoglv64.dll'}
+[20:20:46] [main/WARN]: Error loading class: mekanism/client/render/entity/RenderFlame (java.lang.ClassNotFoundException: mekanism.client.render.entity.RenderFlame)
+[20:20:46] [main/WARN]: @Mixin target snownee.jade.impl.BlockAccessorImpl was not found underlay.client.jade.mixins.json:BlockAccessorImplMixin from mod underlay
+[20:20:50] [Render thread/ERROR]: Couldn't load mru pack metadata: com.google.gson.stream.MalformedJsonException: Use JsonReader.setStrictness(Strictness.LENIENT)
+[20:20:51] [Render thread/WARN]: Missing textures in model minecraft:item/compass_01
+[20:20:52] [IO-Worker-2/ERROR]: Couldn't connect to realms
+com.mojang.realmsclient.exception.RealmsServiceException: Realms authentication error with message 'java.lang.NullPointerException'
+\tat knot//com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:500)
+[20:20:53] [Render thread/ERROR]: Missing program minecraft:entity_outline/4 in override list. This is likely an Iris bug!!!
+java.lang.Throwable: null
+\tat knot//net.irisshaders.iris.pipeline.IrisPipelines.getPipeline(IrisPipelines.java:300)
+[20:20:54] [REI-ReloadPlugins/ERROR]: [REI] Failed to run end-reload task
+java.lang.NullPointerException: Cannot invoke \"net.minecraft.server.MinecraftServer.method_3772()\"
+\tat knot//net.irisshaders.iris.Fake.reload(Fake.java:66)
+";
+
+#[test]
+fn healthy_log_has_no_problems() {
+    let a = run(NOISE, false);
+    assert!(a.critical.is_empty() && a.warnings.is_empty(), "{a:?}");
+}
+
+#[test]
+fn noise_is_not_blamed_for_a_crash() {
+    // Игру закрыли извне или она упала молча: в логе — только обычный шум.
+    // Раньше здесь были «драйвер видеокарты» и «не хватает кода».
+    let quiet_end = format!("{NOISE}[20:41:00] [Render thread/INFO]: Loaded 1108 advancements\n");
+    let a = run(&quiet_end, true);
+    assert_eq!(a.critical.len(), 1, "{a:?}");
+    assert_eq!(a.critical[0].rule, UNKNOWN);
+    assert_eq!(a.critical[0].title, "Игра упала, причина не ясна");
+    assert!(a.critical[0].culprit.is_none(), "никого не обвиняем");
+    assert!(a.critical[0].actions.is_empty());
+}
+
+#[test]
+fn player_packs_only() {
+    // Пак, встроенный в мод, — не пак игрока.
+    let a = run(
+        "[Render thread/ERROR]: Couldn't load creativecore pack metadata: Pack missing field
+[Render thread/ERROR]: Couldn't load file/Faithful 32x.zip pack metadata: Pack version
+[Render thread/ERROR]: Couldn't load file/Faithful 32x.zip pack metadata: Pack version",
+        false,
+    );
+    assert_eq!(a.warnings.len(), 1);
+    assert_eq!(
+        a.warnings[0].title,
+        "Ресурспак «Faithful 32x» не загрузился"
+    );
+    assert_eq!(a.warnings[0].count, 2);
+    assert_eq!(a.warnings[0].lines.len(), 1, "одинаковые строки — одной");
+}
+
+#[test]
+fn chat_is_not_a_log() {
+    let a = run(
+        "[20:00:00] [Render thread/INFO]: [System] [CHAT] <Steve> java.lang.OutOfMemoryError: No space left on device
+[20:00:01] [Render thread/INFO]: [CHAT] Can't keep up! Running 9999ms or 200 ticks behind",
+        true,
+    );
+    assert_eq!(a.critical[0].rule, UNKNOWN);
+}
+
+#[test]
+fn native_crash_names_the_file() {
+    let run = |dll: &str| {
+        run(
+            &format!(
+                "[20:00:00] [Render thread/INFO]: ok
+#
+# A fatal error has been detected by the Java Runtime Environment:
+#
+#  EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x00007ffa, pid=1, tid=2
+#
+# Problematic frame:
+# C  [{dll}+0x2a3b4c]"
+            ),
+            true,
+        )
+    };
+    let a = run("nvoglv64.dll");
+    assert_eq!(a.critical.len(), 1, "{a:?}");
+    assert_eq!(a.critical[0].rule, "driver_crash");
+    assert_eq!(a.critical[0].actions, vec![Action::Driver]);
+    let a = run("RTSSHooks64.dll");
+    assert_eq!(a.critical[0].rule, "overlay_crash");
+    let a = run("ntdll.dll");
+    assert_eq!(
+        a.critical[0].title,
+        "Игра упала вне Java, в файле ntdll.dll"
+    );
+}
+
+/// Моды сборки автора на NeoForge 26.1.2.
+fn neo() -> ModIndex {
+    let m = |id: &str, name: &str, file: &str, packages: &[&str], requires: &[&str]| {
+        (
+            vec![id.to_string()],
+            ModRef {
+                name: name.into(),
+                file: file.into(),
+                enabled: true,
+                requires: requires.iter().map(|r| r.to_string()).collect(),
+                ..Default::default()
+            },
+            packages.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    ModIndex::new(vec![
+        m(
+            "sereneseasons",
+            "Serene Seasons",
+            "SereneSeasons-neoforge.jar",
+            &["sereneseasons.season"],
+            &["glitchcore"],
+        ),
+        m(
+            "snowrealmagic",
+            "Snow! Real Magic!",
+            "SnowRealMagic.jar",
+            &["snownee.snow.client"],
+            &[],
+        ),
+        m(
+            "sodium",
+            "Sodium",
+            "sodium-neoforge.jar",
+            &["net.caffeinemc.mods"],
+            &[],
+        ),
+        m(
+            "sodium-extra",
+            "Sodium Extra",
+            "sodium-extra.jar",
+            &["net.caffeinemc.mods"],
+            &["sodium"],
+        ),
+        m(
+            "xaerominimap",
+            "Xaero's Minimap",
+            "xaerominimap.jar",
+            &["xaero.minimap", "xaero.common"],
+            &[],
+        ),
+        m(
+            "xaerozoomout",
+            "XaeroZoomout",
+            "xaerozoomout.jar",
+            &["dev.xaerozoomout"],
+            &["xaerominimap"],
+        ),
+        m("zakoopt", "ZakoOpt", "zakoopt.jar", &["dev.zako.opt"], &[]),
+        m(
+            "biomesoplenty",
+            "Biomes O' Plenty",
+            "BiomesOPlenty.jar",
+            &["biomesoplenty.core"],
+            &["terrablender"],
+        ),
+        m(
+            "collective",
+            "Collective",
+            "collective.jar",
+            &["com.natamus.collective"],
+            &[],
+        ),
+        m(
+            "treeharvester",
+            "Tree Harvester",
+            "treeharvester.jar",
+            &["com.natamus.treeharvester"],
+            &["collective"],
+        ),
+    ])
+}
+
+fn crash(log: &str, report: Option<&str>) -> Analysis {
+    let mut a = Analyzer::new(Rules::builtin());
+    for l in log.lines() {
+        a.line(l);
+    }
+    let r = report.map(|t| CrashReport::parse("crash.txt", t));
+    a.finish(true, r.as_ref(), &neo())
+}
+
+#[test]
+fn endless_loop_names_the_mod() {
+    // Сборка автора, 19.12.2026 20:24: игрок видел «упала внутри драйвера».
+    let a = crash(
+        &format!("{NOISE}[20:24:29] [Render thread/ERROR]: Unreported exception thrown!
+java.lang.StackOverflowError
+\tat TRANSFORMER/minecraft@26.1.2/net.minecraft.world.level.biome.Biome.handler$dnf000$sereneseasons$onHasPrecipitation(Biome.java:3551)
+\tat TRANSFORMER/minecraft@26.1.2/net.minecraft.world.level.biome.Biome.hasPrecipitation(Biome.java)
+\tat TRANSFORMER/sereneseasons@26.1.2.0.8/sereneseasons.season.SeasonHooks.hasPrecipitationSeasonal(SeasonHooks.java:165)
+[20:24:30] [Render thread/FATAL]: Preparing crash report with UUID eb20d268-48dc-43a7-87c8-e2f20ddc465f"),
+        None,
+    );
+    assert_eq!(a.critical.len(), 1, "{a:?}");
+    let f = &a.critical[0];
+    assert_eq!(f.rule, "stack_overflow");
+    assert_eq!(f.title, "Мод «Serene Seasons» зациклился");
     assert!(
-        a.warnings
-            .iter()
-            .any(|f| f.title == "Мод «underlay» работает не полностью")
+        matches!(&f.actions[0], Action::Disable { file } if file == "SereneSeasons-neoforge.jar")
     );
 }
 
 #[test]
-fn noise_from_real_log_is_dropped() {
-    // Строки из лога автора: имя драйвера в сведениях о видеокарте — не падение;
-    // пак, встроенный в мод, — не пак игрока; два одинаковых предупреждения — одно.
-    let a = run(
-        "[main/INFO]: Found graphics adapter: AdapterInfo{vendor=NVIDIA, openglIcdFilePath='C:\\Windows\\nvoglv64.dll'}
-[Render thread/ERROR]: Couldn't load iris pack metadata: com.google.gson.stream.MalformedJsonException
-[Render thread/ERROR]: Couldn't load file/Faithful 32x.zip pack metadata: Pack version
-[main/WARN]: @Mixin target a.B was not found x.mixins.json:M from mod underlay
-[main/WARN]: @Mixin target a.C was not found x.mixins.json:N from mod underlay",
-        false,
+fn two_mods_that_do_not_match() {
+    // 19.12.2026 20:25: виновник был назван, но с чужой причиной.
+    let a = crash(
+        NOISE,
+        Some(
+            "Description: Encountered exception while building chunk meshes
+
+java.lang.ClassCastException: class net.caffeinemc.mods.sodium.client.world.LevelSlice cannot be cast to class net.fabricmc.fabric.api.blockgetter.v2.FabricBlockGetter (net.caffeinemc.mods.sodium.client.world.LevelSlice is in module sodium@0.9.2)
+\tat TRANSFORMER/snowrealmagic@0.0NONE/snownee.snow.client.model.SnowVariantModel.emitQuads(SnowVariantModel.java:39) ~[SnowRealMagic.jar:?] {}
+\tat TRANSFORMER/sodium@0.9.2+mc26.1.2/net.caffeinemc.mods.sodium.client.render.frapi.FRAPIEmitter.emitModel(FRAPIEmitter.java:19) ~[sodium.jar:?] {}
+
+A detailed walkthrough of the error, its code path and all known details is as follows:",
+        ),
     );
-    assert!(!a.warnings.iter().any(|f| f.rule == "driver_crash"));
-    let packs: Vec<&str> = a
-        .warnings
-        .iter()
-        .filter(|f| f.rule == "pack_broken")
-        .map(|f| f.title.as_str())
-        .collect();
-    assert_eq!(packs, vec!["Ресурспак «Faithful 32x» не загрузился"]);
-    let underlay: Vec<&Finding> = a
-        .warnings
-        .iter()
-        .filter(|f| f.rule == "mixin_target_missing")
-        .collect();
-    assert_eq!(underlay.len(), 1);
-    assert_eq!(underlay[0].count, 2);
+    assert_eq!(a.critical.len(), 1, "{a:?}");
+    assert_eq!(
+        a.critical[0].title,
+        "«Snow! Real Magic!» и «Sodium» не поладили"
+    );
+    assert_eq!(a.critical[0].culprit.as_ref().unwrap().id, "snowrealmagic");
 }
 
+#[test]
+fn loader_blames_the_victim_but_we_find_the_cause() {
+    // 19.12.2026 20:23: отчёт винит Xaero's Minimap, а сломал его чужой mixin —
+    // это видно только в логе.
+    let a = crash(
+        "[20:23:09] [modloading-worker-0/ERROR]: Failed to create mod instance. ModID: xaerominimap, class xaero.minimap.XaeroMinimapNeoForge
+org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered
+\tat org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:380)
+\tat TRANSFORMER/xaerominimap@26.6.2/xaero.common.mods.SupportMods.<init>(SupportMods.java:77)
+Caused by: org.spongepowered.asm.mixin.injection.throwables.InjectionError: Critical injection failure: Callback method setMin(D)D in xaerozoomout.mixins.json:MixinGuiMap from mod xaerozoomout failed injection check, (0/1) succeeded.
+\tat org.spongepowered.asm.mixin.injection.struct.InjectionInfo.postInject(InjectionInfo.java:526)
+\t... 26 more
+[20:23:10] [main/FATAL]: Preparing crash report with UUID da01f8a0-74cf-4eb0-b10e-7b321cf41829",
+        Some(
+            "Description: Bootstrap
+
+net.neoforged.fml.ModLoadingException: Loading errors encountered:
+\t- Xaero's Minimap (xaerominimap) has failed to load correctly
+\t  org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered
+
+\tat net.neoforged.fml.ModLoader.waitForFuture(ModLoader.java:253) ~[loader-11.0.15.jar:11.0] {}
+
+A detailed walkthrough of the error, its code path and all known details is as follows:",
+        ),
+    );
+    assert_eq!(a.critical.len(), 1, "{a:?}");
+    assert_eq!(
+        a.critical[0].title,
+        "Мод «XaeroZoomout» не смог встроиться в игру"
+    );
+    // Лога нет — остаётся то, что сказал загрузчик.
+    let only = crash(
+        "",
+        Some(
+            "Description: Bootstrap
+
+net.neoforged.fml.ModLoadingException: Loading errors encountered:
+\t- Xaero's Minimap (xaerominimap) has failed to load correctly
+
+\tat net.neoforged.fml.ModLoader.waitForFuture(ModLoader.java:253)",
+        ),
+    );
+    assert_eq!(
+        only.critical[0].title,
+        "Мод «Xaero's Minimap» упал при запуске игры"
+    );
+}
+
+#[test]
+fn wrong_game_version_is_said_plainly() {
+    // 19.12.2026 20:20: лаунчер советовал «обновите minecraft» и искал его в
+    // каталоге.
+    let a = crash(
+        "[20:20:59] [ForkJoinPool.commonPool-worker-5/ERROR]: Missing or unsupported mandatory dependencies:
+\tMod ID: 'terrablender', Requested by: 'biomesoplenty', Expected range: '[26.1.2.0.1,)', Actual version: '[MISSING]'
+\tMod ID: 'minecraft', Requested by: 'zakoopt', Expected range: '[1.21.1,1.21.1]', Actual version: '26.1.2'
+\tMod ID: 'glitchcore', Requested by: 'sereneseasons', Expected range: '[26.1.2.0.0,)', Actual version: '[MISSING]'
+\tMod ID: 'glitchcore', Requested by: 'biomesoplenty', Expected range: '[26.1.2.0.0,)', Actual version: '[MISSING]'
+[20:20:59] [main/ERROR]: An error occurred scanning file jar(mods/SnowRealMagic.jar)
+java.util.concurrent.CancellationException
+\tat net.neoforged.fml.loading.moddiscovery.ModFile.close(ModFile.java:246)",
+        None,
+    );
+    let get = |rule: &str| a.critical.iter().find(|f| f.rule == rule).unwrap();
+    let zako = get("forge_minecraft");
+    assert_eq!(zako.title, "Мод «ZakoOpt» не для этой версии игры");
+    assert!(
+        zako.text.contains("Minecraft 1.21.1, а в сборке 26.1.2"),
+        "{}",
+        zako.text
+    );
+    assert!(
+        !zako
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Search { .. }))
+    );
+    let missing: Vec<&Finding> = a
+        .critical
+        .iter()
+        .filter(|f| f.rule == "forge_missing")
+        .collect();
+    assert!(missing[0].text.contains("версия 26.1.2.0.1 или новее"));
+    assert_eq!(missing[1].title, "Модам нужен «glitchcore», а его нет");
+    assert!(
+        missing[1].text.contains("Serene Seasons, Biomes O' Plenty"),
+        "названия, а не id: {}",
+        missing[1].text
+    );
+    assert_eq!(a.critical.len(), 3, "{a:?}");
+}
+
+#[test]
+fn library_is_not_blamed_for_its_caller() {
+    let stack = |caller: &str| {
+        crash(
+            &format!(
+                "[20:00:00] [Render thread/ERROR]: Unreported exception thrown!
+java.lang.IllegalStateException: bad
+\tat TRANSFORMER/collective@8.0/com.natamus.collective.functions.BlockFunctions.drop(BlockFunctions.java:1)
+\tat TRANSFORMER/{caller}.run(X.java:1)"
+            ),
+            None,
+        )
+    };
+    let a = stack("treeharvester@9.0/com.natamus.treeharvester.events.TreeEvents");
+    assert_eq!(a.critical[0].culprit.as_ref().unwrap().id, "treeharvester");
+    // Соседу по стеку библиотека не нужна — значит, упала она сама.
+    let a = stack("zakoopt@2.0/dev.zako.opt.Main");
+    assert_eq!(a.critical[0].culprit.as_ref().unwrap().id, "collective");
+    assert!(a.critical[0].text.contains("«ZakoOpt»"), "участник назван");
+}
+
+#[test]
+fn removed_mod_is_still_named() {
+    // Старый лог разбирают, когда виновника уже убрали из сборки.
+    let a = crash(
+        "[20:00:00] [Render thread/ERROR]: Unreported exception thrown!
+java.lang.IllegalStateException: bad
+\tat TRANSFORMER/gonemod@1.0/com.gone.Main.run(Main.java:1)
+\tat TRANSFORMER/sodium@0.9.2/net.caffeinemc.mods.sodium.Render.go(Render.java:1)",
+        None,
+    );
+    let c = a.critical[0].culprit.as_ref().unwrap();
+    assert_eq!((c.id.as_str(), c.file.as_deref()), ("gonemod", None));
+    assert!(a.critical[0].actions.is_empty(), "выключать уже нечего");
+
+    // Виновника выключили, но файл ещё в сборке.
+    let entry = |id: &str, enabled: bool, package: &str| {
+        let r = ModRef {
+            name: id.into(),
+            file: format!("{id}.jar"),
+            enabled,
+            ..Default::default()
+        };
+        (vec![id.to_string()], r, vec![package.to_string()])
+    };
+    let index = ModIndex::new(vec![
+        entry("sodium", true, "net.caffeinemc.mods"),
+        entry("snow", false, "snownee.snow.client"),
+    ]);
+    let mut a = Analyzer::new(Rules::builtin());
+    a.text(
+        "[20:00:00] [Render thread/ERROR]: Unreported exception thrown!
+java.lang.IllegalStateException: bad
+\tat knot//snownee.snow.client.Model.emit(Model.java:1)
+\tat knot//net.caffeinemc.mods.sodium.Render.go(Render.java:1)",
+    );
+    let a = a.finish(true, None, &index);
+    assert_eq!(a.critical[0].culprit.as_ref().unwrap().id, "snow");
+    assert!(a.critical[0].text.contains("уже выключен"));
+}
+
+#[test]
+fn mod_far_down_the_stack_is_only_a_guess() {
+    let game =
+        "\tat TRANSFORMER/minecraft@26.1.2/net.minecraft.client.Minecraft.tick(Minecraft.java:1)\n";
+    let a = crash(
+        &format!(
+            "[20:00:00] [Render thread/ERROR]: Unreported exception thrown!
+java.lang.NullPointerException: x
+{}\tat TRANSFORMER/zakoopt@2.0/dev.zako.opt.Main.run(Main.java:1)",
+            game.repeat(12)
+        ),
+        None,
+    );
+    let f = &a.critical[0];
+    assert_eq!(f.title, "Игра упала — возможно, из-за мода «ZakoOpt»");
+    assert!(f.text.contains("Точной причины в логе нет"));
+}
+
+#[test]
+fn mods_that_touched_the_class_are_not_guilty() {
+    let r = CrashReport::parse(
+        "c.txt",
+        "Description: Rendering overlay
+
+java.lang.NullPointerException: x
+\tat knot//net.minecraft.client.Minecraft.tick(Minecraft.java:1)
+
+Mixins in Stacktrace:
+\tnet.minecraft.client.Minecraft:
+\t\tsodium.mixins.json:MinecraftMixin (from mod sodium)",
+    );
+    assert!(r.suspects.is_empty());
+    let a = Analyzer::new(Rules::builtin()).finish(true, Some(&r), &neo());
+    assert!(a.critical[0].culprit.is_none(), "{a:?}");
+    assert!(a.critical[0].text.contains("меняли моды: «Sodium»"));
+    assert!(a.critical[0].text.contains("«Rendering overlay»"));
+}
+
+#[test]
+fn old_errors_do_not_explain_a_later_crash() {
+    let boom = |time: &str| {
+        format!(
+            "[{time}] [Render thread/ERROR]: Exception reading saves\\A\\level.dat
+java.io.IOException: broken
+[23:59:50] [Render thread/INFO]: играем
+[00:09:00] [Render thread/INFO]: всё ещё играем"
+        )
+    };
+    let a = crash(&boom("23:58:00"), None);
+    assert_eq!(a.critical[0].rule, UNKNOWN, "игра шла ещё 11 минут");
+    assert!(a.warnings.iter().any(|f| f.rule == "world_corrupt"));
+    let a = crash(&boom("00:08:50"), None);
+    assert_eq!(a.critical[0].rule, "world_corrupt");
+}
+
+#[test]
+fn versions_that_do_not_match() {
+    let one = |error: &str| {
+        let a = crash(
+            &format!(
+                "[20:00:00] [Render thread/ERROR]: Unreported exception thrown!
+{error}
+\tat TRANSFORMER/zakoopt@2.0/dev.zako.opt.Main.run(Main.java:1)"
+            ),
+            None,
+        );
+        assert_eq!(a.critical.len(), 1, "{a:?}");
+        a.critical[0].title.clone()
+    };
+    for (error, title) in [
+        (
+            "java.lang.NoSuchMethodError: 'void net.minecraft.world.level.Level.tick(int)'",
+            "Мод «ZakoOpt» не для этой версии игры",
+        ),
+        (
+            "java.lang.NoSuchMethodError: 'boolean xaero.common.api.Config.on(net.minecraft.world.level.Level)'",
+            "«ZakoOpt» не подходит к версии «Xaero's Minimap»",
+        ),
+        (
+            "java.lang.NoSuchFieldError: Class net.minecraft.world.item.Items does not have member field 'int APPLE'",
+            "Мод «ZakoOpt» не для этой версии игры",
+        ),
+        // Виноват тот, кто не сделал метод, а не тот, кто его позвал.
+        (
+            "java.lang.AbstractMethodError: Receiver class biomesoplenty.core.Thing does not define or inherit an implementation of the resolved method 'abstract void run()' of interface net.minecraft.world.Tickable.",
+            "Мод «Biomes O' Plenty» не для этой версии игры",
+        ),
+        (
+            "java.lang.NoClassDefFoundError: net/minecraft/world/item/OldItem",
+            "Мод «ZakoOpt» не для этой версии игры",
+        ),
+        (
+            "java.lang.NoClassDefFoundError: snownee/snow/client/Gone",
+            "«ZakoOpt» не подходит к версии «Snow! Real Magic!»",
+        ),
+        (
+            "java.lang.NoClassDefFoundError: software/bernie/geckolib/GeckoLib",
+            "Моду «ZakoOpt» не хватает другого мода",
+        ),
+        (
+            "java.lang.NoClassDefFoundError: kotlin/jvm/internal/Intrinsics",
+            "Моду «ZakoOpt» нужен Kotlin",
+        ),
+        // Класс есть, но не смог запуститься, — недостающего мода здесь нет.
+        (
+            "java.lang.NoClassDefFoundError: Could not initialize class dev.zako.opt.Config",
+            "Игра упала — похоже, из-за мода «ZakoOpt»",
+        ),
+        (
+            "java.lang.UnsupportedClassVersionError: dev/zako/opt/Main has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 65.0",
+            "Моду «ZakoOpt» нужна Java 25",
+        ),
+    ] {
+        assert_eq!(one(error), title, "{error}");
+    }
+}
+
+#[test]
+fn version_ranges_in_plain_words() {
+    for (range, want) in [
+        ("[1.21.1,1.21.1]", "1.21.1"),
+        ("[1.21.1]", "1.21.1"),
+        ("[26.1.2.0.1,)", "26.1.2.0.1 или новее"),
+        ("[1.21,1.22)", "от 1.21, но старее 1.22"),
+        ("[1.21,1.22]", "от 1.21 до 1.22"),
+        ("(,2.0)", "старее 2.0"),
+        ("version 0.6.0 or later", "версия 0.6.0 или новее"),
+        ("any version", "любая версия"),
+        ("1.x", "1.x"),
+    ] {
+        assert_eq!(human_range(range), want);
+    }
+}
+
+#[test]
+fn log_line_formats() {
+    use crash::{Level, prefix};
+    for (line, level, message, time) in [
+        (
+            "[17:11:50] [Render thread/INFO]: Stopping!",
+            Level::Info,
+            "Stopping!",
+            Some(61910),
+        ),
+        (
+            "[19Dec2026 20:20:59.123] [main/ERROR] [net.neoforged.fml/LOADING]: Boom",
+            Level::Error,
+            "Boom",
+            Some(73259),
+        ),
+        (
+            "2013-01-01 12:00:00 [WARNING] Old",
+            Level::Warn,
+            "Old",
+            Some(43200),
+        ),
+        (
+            "[00:00:01] [main/INFO] (FabricLoader) [x] y",
+            Level::Info,
+            "[x] y",
+            Some(1),
+        ),
+        ("[main/FATAL]: Hm", Level::Fatal, "Hm", None),
+    ] {
+        let p = prefix(line).unwrap_or_else(|| panic!("{line}"));
+        assert_eq!(
+            (p.level, p.message, p.time),
+            (level, message, time),
+            "{line}"
+        );
+    }
+    for line in ["\tat a.b.C.d(C.java:1)", "[1.21.1,)", "java.lang.X: y", ""] {
+        assert!(prefix(line).is_none(), "{line}");
+    }
+}
+
+#[test]
+fn index_prefers_enabled_and_skips_shared() {
+    let m = |ids: &[&str], file: &str, enabled: bool, package: &str| {
+        (
+            ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
+            ModRef {
+                name: file.into(),
+                file: file.into(),
+                enabled,
+                ..Default::default()
+            },
+            vec![package.to_string()],
+        )
+    };
+    let i = ModIndex::new(vec![
+        m(&["a"], "a-old.jar", false, "com.a.mod"),
+        m(&["a", "shared"], "a-new.jar", true, "com.a.mod"),
+        m(&["b", "shared", "c"], "b.jar", true, "com.b.mod"),
+        m(&["c"], "c.jar", true, "com.c.mod"),
+        m(&["off"], "off.jar", false, "com.off.mod"),
+    ]);
+    assert_eq!(i.culprit("a").file.as_deref(), Some("a-new.jar"));
+    assert_eq!(i.by_class("com.a.mod.X").as_deref(), Some("a"));
+    assert_eq!(i.by_id("shared"), None, "чья копия упала — не узнать");
+    assert_eq!(
+        i.by_id("c").as_deref(),
+        Some("c"),
+        "мод важнее вложенной копии"
+    );
+    assert_eq!(
+        i.by_class("com.off.mod.X").as_deref(),
+        Some("off"),
+        "старый лог"
+    );
+    assert!(i.enable_action("off").is_some());
+}
+
+/// Лог упавшей игры и отчёт о том же падении находят друг друга.
+#[test]
+fn log_finds_its_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path();
+    std::fs::create_dir_all(game.join("crash-reports")).unwrap();
+    std::fs::create_dir_all(game.join("logs")).unwrap();
+    let put = |time: &str, uuid: &str| {
+        std::fs::write(
+            game.join(format!("crash-reports/crash-2026-12-19_{time}-client.txt")),
+            format!("Description: {time}\n\njava.lang.X: y\n\tat a.b.C.d(C.java:1)\n\nCrash Report UUID: {uuid}\n"),
+        )
+        .unwrap();
+    };
+    let (a, b) = (
+        "49b2ada0-5a41-4617-9207-c496956a8276",
+        "eb20d268-48dc-43a7-87c8-e2f20ddc465f",
+    );
+    put("20.23.09", a);
+    put("20.23.40", b);
+    let find = |log: &str, text: &str, end: u32| {
+        let path = game.join("logs").join(log);
+        std::fs::write(&path, text).unwrap();
+        report_of_log(game, &path, text, Some(end)).and_then(|r| r.description)
+    };
+    let at = |m: u32, s: u32| 20 * 3600 + m * 60 + s;
+    let line = |id: &str| format!("[main/FATAL]: Preparing crash report with UUID {id}");
+    assert_eq!(
+        find("2026-12-19-2.log", &line(a), at(23, 12)).as_deref(),
+        Some("20.23.09")
+    );
+    assert_eq!(
+        find("2026-12-19-3.log", &line(b), at(23, 41)).as_deref(),
+        Some("20.23.40")
+    );
+    assert_eq!(
+        find("latest.log", "", at(23, 42)).as_deref(),
+        Some("20.23.40")
+    );
+    assert_eq!(
+        find("2026-12-20-1.log", "", at(23, 42)),
+        None,
+        "другой день"
+    );
+    assert_eq!(
+        find("2026-12-19-9.log", "", at(50, 0)),
+        None,
+        "другое время"
+    );
+}
+
+/// Разбор, записанный лаунчером 1.0.0, не показывает ложных находок.
+#[test]
+fn wrong_findings_of_old_rules_are_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = crate::paths::DataDir::new(dir.path());
+    let f = |rule: &str| Finding {
+        rule: rule.into(),
+        severity: Severity::Critical,
+        title: rule.into(),
+        text: String::new(),
+        culprit: None,
+        actions: vec![],
+        count: 1,
+        lines: vec![],
+    };
+    let mut a = Analysis {
+        critical: vec![f("driver_crash"), f("forge_missing")],
+        warnings: vec![f("mixin_target_missing")],
+        crash_report: None,
+        rules_version: 1,
+    };
+    save_session(&data, "b", &a, true);
+    let s = last_session(&data, "b").unwrap();
+    assert_eq!(s.analysis.critical.len(), 1);
+    assert!(s.analysis.warnings.is_empty());
+    assert_eq!(problem_counts(&data)["b"], 1);
+    a.rules_version = 2;
+    save_session(&data, "b", &a, true);
+    assert_eq!(problem_counts(&data)["b"], 3, "новым правилам верим");
+}
 #[test]
 fn unknown_crash_falls_back_to_stack() {
     // Правил под это нет — виновник по стеку: первый кадр не из игры.
@@ -300,17 +940,19 @@ java.lang.NullPointerException: Cannot invoke \"Object.toString()\" because \"x\
 
 #[test]
 fn errors_during_play_become_warnings_per_mod() {
-    let a = run(
-        "[Server thread/ERROR]: Error executing task
+    let error = "[Server thread/ERROR]: Error executing task
 java.lang.NullPointerException: boom
 \tat knot//net.minecraft.server.MinecraftServer.tick(MinecraftServer.java:1)
 \tat knot//net.irisshaders.iris.Iris.onTick(Iris.java:5)
-[Render thread/INFO]: ok",
-        false,
-    );
+[Render thread/INFO]: ok
+";
+    let a = run(&error.repeat(7), false);
     assert!(a.critical.is_empty());
     let w = a.warnings.iter().find(|f| f.rule == "mod_error").unwrap();
     assert_eq!(w.culprit.as_ref().unwrap().id, "iris");
+    assert_eq!(w.count, 7);
+    // Одна-две ошибки за игру бывают почти в каждой сборке.
+    assert!(run(&error.repeat(2), false).warnings.is_empty());
 }
 
 #[test]
@@ -329,4 +971,8 @@ Suspected Mods:
     assert_eq!(r.suspects, vec!["iris".to_string()]);
     let a = Analyzer::new(Rules::builtin()).finish(true, Some(&r), &index());
     assert_eq!(a.critical[0].culprit.as_ref().unwrap().id, "iris");
+    assert_eq!(
+        a.critical[0].title,
+        "Игра упала — возможно, из-за мода «Iris»"
+    );
 }

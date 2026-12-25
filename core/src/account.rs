@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::download::Downloader;
 use crate::elyby::{self, Agent};
-use crate::error::{Error, IoContext, Result, json};
+use crate::error::{Error, Result};
 use crate::paths::DataDir;
 use crate::secrets;
 use crate::verify::hex;
@@ -80,8 +80,8 @@ pub struct Session {
     pub access_token: String,
     /// authlib-injector для Ely.by — скины и вход на серверы Ely.by.
     pub agent: Option<Agent>,
-    /// Токен не удалось проверить (нет интернета): одиночная игра работает,
-    /// на серверы Ely.by может не пустить.
+    /// Токен не удалось проверить (нет интернета или сбой у Ely.by): одиночная
+    /// игра работает, на серверы Ely.by может не пустить.
     pub unverified: bool,
 }
 
@@ -109,11 +109,8 @@ pub struct Accounts {
 impl Accounts {
     pub fn load(data: &DataDir) -> Result<Self> {
         let path = data.root().join("accounts.json");
-        let mut file: AccountsFile = match std::fs::read(&path) {
-            Ok(bytes) => json(&bytes, "список аккаунтов")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AccountsFile::default(),
-            Err(e) => return Err(e).at(&path),
-        };
+        let mut file: AccountsFile =
+            crate::paths::read_safe(&path, "список аккаунтов")?.unwrap_or_default();
         let mut accounts = Self {
             path,
             file: AccountsFile::default(),
@@ -129,13 +126,8 @@ impl Accounts {
     }
 
     pub fn save(&self) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).at(dir)?;
-        }
         let bytes = serde_json::to_vec_pretty(&self.file).expect("список аккаунтов сериализуется");
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).at(&tmp)?;
-        std::fs::rename(&tmp, &self.path).at(&self.path)
+        crate::paths::write_safe(&self.path, &bytes)
     }
 
     pub fn list(&self) -> &[Account] {
@@ -285,19 +277,29 @@ impl Accounts {
         let (access_token, unverified) = match check {
             Ok(true) => (token.access_token, false),
             Ok(false) => {
-                let fresh =
-                    elyby::refresh(http, &token.access_token, &self.file.client_token).await?;
-                store_token(&account.id, &fresh.access_token)?;
-                // Ник на Ely.by можно сменить — подхватываем новый.
-                if fresh.name != account.name
-                    && let Some(a) = self.file.accounts.iter_mut().find(|a| a.id == account.id)
-                {
-                    a.name = fresh.name.clone();
-                    self.save()?;
+                match elyby::refresh(http, &token.access_token, &self.file.client_token).await {
+                    Ok(fresh) => {
+                        store_token(&account.id, &fresh.access_token)?;
+                        // Ник на Ely.by можно сменить — подхватываем новый.
+                        if fresh.name != account.name
+                            && let Some(a) =
+                                self.file.accounts.iter_mut().find(|a| a.id == account.id)
+                        {
+                            a.name = fresh.name.clone();
+                            self.save()?;
+                        }
+                        (fresh.access_token, false)
+                    }
+                    // Токен устарел, а обновить его сейчас нельзя: одиночной
+                    // игре он не нужен, обновим в следующий раз.
+                    Err(e) if e.is_ely_down() => {
+                        tracing::warn!("не удалось обновить вход Ely.by: {e}");
+                        (token.access_token, true)
+                    }
+                    Err(e) => return Err(e),
                 }
-                (fresh.access_token, false)
             }
-            Err(e) if e.is_network() => {
+            Err(e) if e.is_ely_down() => {
                 tracing::warn!("не удалось проверить вход Ely.by: {e}");
                 (token.access_token, true)
             }

@@ -35,10 +35,16 @@ pub async fn mods_report(
 /// Выключить, удалить, «доверять», оставить новую копию.
 #[tauri::command]
 pub async fn mods_apply(state: State<'_, AppState>, id: String, action: Action) -> CmdResult<()> {
-    if !matches!(action, Action::Trust { .. }) {
-        state.ensure_idle(&id, "меняйте моды")?;
-    }
     let data = state.data()?;
+    // «Доверять» файлы сборки не меняет.
+    let _hold = match action {
+        Action::Trust { .. } => None,
+        _ => Some(
+            state
+                .hold_soon(&data, &id, "меняются моды", "меняйте моды")
+                .await?,
+        ),
+    };
     blocking(move || {
         let reason = match &action {
             Action::Disable { file } => Some(format!("перед выключением {file}")),
@@ -58,8 +64,10 @@ pub async fn mods_apply(state: State<'_, AppState>, id: String, action: Action) 
 /// Убрать мод из сборки (свой файл переезжает в библиотеку).
 #[tauri::command]
 pub async fn mods_remove(state: State<'_, AppState>, id: String, file: String) -> CmdResult<()> {
-    state.ensure_idle(&id, "убирайте моды")?;
     let data = state.data()?;
+    let _hold = state
+        .hold_soon(&data, &id, "меняются моды", "убирайте моды")
+        .await?;
     blocking(move || {
         crate::snapshots::before(&data, &id, &format!("перед удалением {file}"))?;
         mods::remove(&data, &id, &file).map_err(text)
@@ -76,8 +84,8 @@ pub async fn mods_update(
     only: Vec<(String, String)>,
     label: Option<String>,
 ) -> CmdResult<Vec<String>> {
-    state.ensure_idle(&id, "обновляйте моды")?;
     let data = state.data()?;
+    let _hold = state.hold(&data, &id, "обновляются моды", "обновляйте моды")?;
     let label = label.unwrap_or_else(|| "Обновление модов".into());
     crate::snapshots::before_async(&data, &id, format!("перед обновлением: {label}")).await?;
     let place = crate::catalog::place(&data, &Target::Build { id: id.clone() });

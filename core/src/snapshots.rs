@@ -239,6 +239,19 @@ pub fn latest(data: &DataDir, build: &str) -> Option<Snapshot> {
 /// новый не делается — возвращается прошлый (сделанный вручную — помечается
 /// ручным, чтобы не удалился сам).
 pub fn take(data: &DataDir, build: &str, reason: &str, manual: bool) -> Result<Snapshot> {
+    take_with(data, build, reason, manual, keep(), None)
+}
+
+/// `limit` — сколько автоматических снапшотов оставить, `needed` — снапшот,
+/// который сейчас нужен: лишним он не считается, даже если самый старый.
+fn take_with(
+    data: &DataDir,
+    build: &str,
+    reason: &str,
+    manual: bool,
+    limit: usize,
+    needed: Option<&str>,
+) -> Result<Snapshot> {
     let instance = Builds::new(data.clone()).get(build)?;
     let game_dir = data.instance(build);
     let st = state(&game_dir, &instance)?;
@@ -309,7 +322,7 @@ pub fn take(data: &DataDir, build: &str, reason: &str, manual: bool) -> Result<S
     };
     write_info(&tmp, &snapshot)?;
     std::fs::rename(&tmp, &target).at(&target)?;
-    prune(data, build)?;
+    prune(data, build, limit, needed)?;
     Ok(snapshot)
 }
 
@@ -320,10 +333,10 @@ fn now_ms() -> u128 {
 }
 
 fn write_info(dir: &Path, s: &Snapshot) -> Result<()> {
-    let path = dir.join(INFO);
-    let tmp = dir.join("snapshot.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(s).expect("сериализуется")).at(&tmp)?;
-    std::fs::rename(&tmp, &path).at(&path)
+    crate::paths::write_atomic(
+        &dir.join(INFO),
+        &serde_json::to_vec_pretty(s).expect("сериализуется"),
+    )
 }
 
 /// Жёсткая ссылка (тот же файл, без копии); на другом диске — копия.
@@ -337,13 +350,17 @@ fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Удалить лишние автоматические снапшоты, самые старые.
-fn prune(data: &DataDir, build: &str) -> Result<()> {
+/// Удалить лишние автоматические снапшоты, самые старые. `needed` остаётся:
+/// к нему прямо сейчас откатывают сборку.
+fn prune(data: &DataDir, build: &str, limit: usize, needed: Option<&str>) -> Result<()> {
     let auto: Vec<Snapshot> = load_all(data, build)?
         .into_iter()
         .filter(|s| !s.manual)
         .collect();
-    for old in auto.iter().skip(keep()) {
+    for old in auto.iter().skip(limit) {
+        if needed == Some(old.id.as_str()) {
+            continue;
+        }
         let d = dir(data, build, &old.id)?;
         std::fs::remove_dir_all(&d).at(&d)?;
     }
@@ -401,10 +418,35 @@ fn own_size(dir: &Path) -> u64 {
 /// Откатить сборку к снапшоту. Сначала сохраняется текущее состояние
 /// («перед откатом») — откат тоже можно отменить.
 pub fn restore(data: &DataDir, build: &str, id: &str) -> Result<()> {
+    restore_with(data, build, id, keep())
+}
+
+/// Чего не хватает в снапшоте, чтобы вернуть сборку: файла нет ни в нём, ни
+/// (того же самого) в сборке.
+fn missing_file<'a>(snap: &'a Snapshot, snap_dir: &Path, game_dir: &Path) -> Option<&'a str> {
+    // В снапшоте папки называются так же, как в сборке.
+    [(Folder::Mods.dir(), &snap.mods), ("config", &snap.config)]
+        .into_iter()
+        .flat_map(|(folder, files)| files.iter().map(move |f| (folder, f)))
+        .find(|(folder, f)| {
+            !snap_dir.join(folder).join(&f.path).is_file()
+                && !std::fs::metadata(game_dir.join(folder).join(&f.path))
+                    .is_ok_and(|m| m.len() == f.size && mtime(&m) == f.mtime)
+        })
+        .map(|(_, f)| f.path.as_str())
+}
+
+fn restore_with(data: &DataDir, build: &str, id: &str, limit: usize) -> Result<()> {
     let snap_dir = dir(data, build, id)?;
     let bytes = std::fs::read(snap_dir.join(INFO)).at(&snap_dir)?;
     let snap: Snapshot = json(&bytes, "описание снапшота")?;
-    take(data, build, BEFORE_ROLLBACK, false)?;
+    // Сначала убедиться, что вернуть есть что: дальше из сборки уходят моды.
+    if let Some(file) = missing_file(&snap, &snap_dir, &data.instance(build)) {
+        return Err(Error::Other(format!(
+            "снапшот повреждён: в нём нет файла «{file}». Сборка не изменена"
+        )));
+    }
+    take_with(data, build, BEFORE_ROLLBACK, false, limit, Some(id))?;
 
     let builds = Builds::new(data.clone());
     builds.set_state(
@@ -574,6 +616,72 @@ mod tests {
         );
         // Свои файлы при откате не теряются: уезжают в библиотеку.
         assert!(data.root().join("library").exists());
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        walk(dir, false)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect()
+    }
+
+    /// Лимит снапшотов заполнен, откат — к самому старому: «перед откатом»
+    /// вытеснял его раньше, чем из него возвращались моды.
+    #[test]
+    fn rollback_to_the_oldest_snapshot_keeps_it() {
+        for limit in [1, 3] {
+            let root = tempfile::tempdir().unwrap();
+            let data = DataDir::new(root.path());
+            let id = build(&data);
+            let mods = data.instance(&id).join("mods");
+            std::fs::create_dir_all(&mods).unwrap();
+            for i in 0..limit {
+                for old in names(&mods) {
+                    std::fs::remove_file(mods.join(old)).unwrap();
+                }
+                std::fs::write(mods.join(format!("mod-{i}.jar")), format!("v{i}")).unwrap();
+                take_with(&data, &id, "авто", false, limit, None).unwrap();
+            }
+            for old in names(&mods) {
+                std::fs::remove_file(mods.join(old)).unwrap();
+            }
+            std::fs::write(mods.join("now.jar"), "сейчас").unwrap();
+
+            let oldest = load_all(&data, &id).unwrap().pop().unwrap();
+            restore_with(&data, &id, &oldest.id, limit).unwrap();
+            assert_eq!(names(&mods), ["mod-0.jar"], "лимит {limit}");
+            // Откат можно отменить: состояние до него тоже сохранилось.
+            let undo = latest(&data, &id).unwrap();
+            assert_eq!(undo.reason, BEFORE_ROLLBACK);
+            restore_with(&data, &id, &undo.id, limit).unwrap();
+            assert_eq!(names(&mods), ["now.jar"], "лимит {limit}");
+        }
+    }
+
+    /// Из снапшота пропал файл — сборка остаётся как была, а не без модов.
+    #[test]
+    fn damaged_snapshot_does_not_touch_the_build() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let id = build(&data);
+        let mods = data.instance(&id).join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("a.jar"), "a").unwrap();
+        std::fs::write(mods.join("b.jar"), "b").unwrap();
+        let snap = take(&data, &id, "до", false).unwrap();
+        std::fs::remove_file(mods.join("a.jar")).unwrap();
+        std::fs::write(mods.join("c.jar"), "c").unwrap();
+        let stored = dir(&data, &id, &snap.id).unwrap().join("mods");
+
+        // «b.jar» в сборке тот же — снапшоту он не нужен.
+        std::fs::remove_file(stored.join("b.jar")).unwrap();
+        assert!(missing_file(&snap, stored.parent().unwrap(), &data.instance(&id)).is_none());
+
+        std::fs::remove_file(stored.join("a.jar")).unwrap();
+        let e = restore(&data, &id, &snap.id).unwrap_err().to_string();
+        assert!(e.contains("a.jar"), "{e}");
+        assert_eq!(names(&mods), ["b.jar", "c.jar"]);
     }
 
     #[test]

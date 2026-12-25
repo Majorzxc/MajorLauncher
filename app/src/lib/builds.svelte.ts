@@ -1,10 +1,12 @@
 // Список сборок в окне. Обложки и размеры подгружаются отдельно, после
 // списка, — чтобы раздел открывался сразу, даже если сборок много.
 
-import { api, type Entry } from "./api";
+import { api, type BrokenBuild, type Entry } from "./api";
 
 export const builds = $state({
   list: [] as Entry[],
+  /// Сборки с испорченным описанием: в списке их нет, но молчать о них нельзя.
+  broken: [] as BrokenBuild[],
   groups: [] as string[],
   loaded: false,
   error: "",
@@ -18,9 +20,15 @@ export const builds = $state({
 
 export async function refresh() {
   try {
-    const [list, groups] = await Promise.all([api.builds(), api.groups()]);
+    // Без групп и без списка испорченных сборки всё равно показываем.
+    const [list, groups, broken] = await Promise.all([
+      api.builds(),
+      api.groups().catch(() => builds.groups),
+      api.brokenBuilds().catch(() => builds.broken),
+    ]);
     builds.list = list;
     builds.groups = groups;
+    builds.broken = broken;
     builds.error = "";
   } catch (e) {
     builds.error = String(e);

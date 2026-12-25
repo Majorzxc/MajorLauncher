@@ -9,14 +9,14 @@ use majorlauncher_core::analyzer::{self, Analysis, Analyzer};
 use majorlauncher_core::builds::QUICK_ID;
 use majorlauncher_core::cancel::Cancel;
 use majorlauncher_core::game::{self, Game};
-use majorlauncher_core::mods::{self, Issue};
+use majorlauncher_core::mods::{self, Issue, Level};
 use majorlauncher_core::options::GameVersion;
 use majorlauncher_core::playtime::LastPlace;
 use majorlauncher_core::playtime::Stats;
 use majorlauncher_core::snapshots::{self, Hint};
 use majorlauncher_core::system;
 use majorlauncher_core::{
-    Builds, DataDir, Event, GameSettings, Instance, OnLaunch, Progress, install,
+    Builds, DataDir, Event, GameSettings, Instance, OnLaunch, Progress, busy, install,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -225,6 +225,10 @@ pub async fn launch(
         if state.relocating() {
             return Err("идёт перенос папки данных — подождите, пока он закончится".into());
         }
+        // И занятость сборки: установка или откат начинаются под ним же.
+        if let Some(what) = busy::with_build(&data, &id) {
+            return Err(format!("сборка занята: {what}. Подождите, пока закончится"));
+        }
         play.status = PlayStatus {
             build: Some(id.clone()),
             phase: Phase::Preparing,
@@ -256,12 +260,27 @@ pub async fn launch(
     // Проблемы, которые не дадут игре запуститься (раздел 5.6 ТЗ): окно
     // покажет их и спросит «Всё равно играть?». Только известное, без сети.
     if check_mods {
+        // Сборки нет или она не открывается — дело не в модах.
+        if let Err(e) = builds.get(&id) {
+            return fail(text(e));
+        }
         let report = match cancel
             .guard(mods::report(&state.http, &data, &id, false))
             .await
         {
             Ok(r) => r,
-            Err(e) => return fail(text(e)),
+            Err(e) if cancel.is_cancelled() => return fail(text(e)),
+            // Не вышла сама проверка — игру это не запрещает. Но и молчать
+            // нельзя: вредоносный код ищет тоже она. Решает игрок.
+            Err(e) => {
+                reset(&app);
+                return Ok(Some(vec![Issue {
+                    level: Level::Warn,
+                    text: format!("Не удалось проверить моды: {}", text(e)),
+                    file: None,
+                    action: None,
+                }]));
+            }
         };
         let mut blocking: Vec<Issue> = report.blocking().into_iter().cloned().collect();
         // Памяти больше, чем в ПК, или нет места на диске — тоже не запустится.
@@ -270,7 +289,7 @@ pub async fn launch(
         blocking.extend(
             crate::optimize::system_issues(&data, &id, &game, enabled)
                 .into_iter()
-                .filter(|i| i.level == majorlauncher_core::mods::Level::Block),
+                .filter(|i| i.level == Level::Block),
         );
         if !blocking.is_empty() {
             reset(&app);
@@ -367,8 +386,13 @@ pub async fn launch(
     }
     // Сколько грузилась в прошлый раз — окно покажет проценты запуска.
     let expected = game::load_time(&data, &load_key(&instance));
+    let starting = if launch.unverified {
+        "Ely.by не ответил, вход не проверен. Запуск Java"
+    } else {
+        "Запуск Java"
+    };
     update(&app, |s| {
-        s.stage = Some("Запуск Java".into());
+        s.stage = Some(starting.into());
         s.since = Some(unix_ms());
         s.expected = expected;
     });
@@ -416,6 +440,9 @@ pub async fn build_verify(
         }
         if state.relocating() {
             return Err("идёт перенос папки данных — подождите, пока он закончится".into());
+        }
+        if let Some(what) = busy::with_build(&data, &id) {
+            return Err(format!("сборка занята: {what}. Подождите, пока закончится"));
         }
         play.status = PlayStatus {
             build: Some(id.clone()),

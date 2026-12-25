@@ -47,14 +47,18 @@
     {:else}
       <Identicon seed={entry.id} />
     {/if}
-    {#if entry.pinned && !archived}<span class="badge pin" title="Закреплена"><Icon name="pin" size={14} /></span>{/if}
-    {#if problems.counts[entry.id] && !archived}
-      <span class="badge prob" title="Проблем в последней игре: {problems.counts[entry.id]} — вкладка «Логи»"
-        ><Icon name="warning" size={14} />{problems.counts[entry.id]}</span
-      >
-    {/if}
-    {#if updateCount(entry.id) && !archived}
-      <span class="badge upd" title="Есть обновления: {updateCount(entry.id)}"><Icon name="download" size={14} />{updateCount(entry.id)}</span>
+    {#if !archived}
+      <div class="badges">
+        {#if entry.pinned}<span class="badge" title="Закреплена"><Icon name="pin" size={14} /></span>{/if}
+        {#if updateCount(entry.id)}
+          <span class="badge" title="Есть обновления: {updateCount(entry.id)}"><Icon name="download" size={14} />{updateCount(entry.id)}</span>
+        {/if}
+        {#if problems.counts[entry.id]}
+          <span class="badge prob" title="Проблем в последней игре: {problems.counts[entry.id]} — вкладка «Логи»"
+            ><Icon name="warning" size={14} />{problems.counts[entry.id]}</span
+          >
+        {/if}
+      </div>
     {/if}
     {#if !busy}
       <button
@@ -139,38 +143,36 @@
     object-fit: cover;
     image-rendering: pixelated;
   }
-  .badge {
+  /* Значки — в ряд слева: сколько бы их ни было, стоят вплотную. Справа — кнопка действий. */
+  .badges {
     position: absolute;
     top: var(--s2);
     left: var(--s2);
-    display: grid;
-    place-items: center;
-    width: 28px;
+    right: calc(var(--s2) * 2 + 32px);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 28px;
     height: 28px;
+    padding: 0 6px;
     border-radius: var(--r-sm);
     background: var(--surface);
     border: 1px solid var(--border);
+    font-size: var(--fs-12);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge :global(svg) {
+    flex: none;
   }
   .prob {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    left: auto;
-    right: 100px;
-    width: auto;
-    padding: 0 6px;
     color: var(--warning);
-    font-size: var(--fs-12);
-    font-weight: 600;
-  }
-  .upd {
-    left: auto;
-    right: 48px;
-    width: auto;
-    gap: 3px;
-    padding: 0 6px;
-    font-size: var(--fs-12);
-    font-weight: 600;
   }
   .more {
     position: absolute;

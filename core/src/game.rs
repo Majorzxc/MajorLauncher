@@ -46,6 +46,8 @@ pub fn memory_mb(instance: &Instance, game: &GameSettings) -> u32 {
 pub struct Launch {
     pub cmd: LaunchCommand,
     pub version: GameVersion,
+    /// Вход не проверен: Ely.by не ответил. Одиночная игра работает.
+    pub unverified: bool,
 }
 
 /// Подготовить запуск: аккаунт по умолчанию, файлы версии, команда.
@@ -122,7 +124,11 @@ pub async fn prepare(
         release: prepared.version.release_time.clone(),
         data_version: options::data_version(&data.client_jar(&prepared.version.id)),
     };
-    Ok(Launch { cmd, version })
+    Ok(Launch {
+        cmd,
+        version,
+        unverified: session.unverified,
+    })
 }
 
 /// Итог «Проверить файлы».
@@ -190,7 +196,10 @@ pub async fn verify(
 /// окно покажет её после игры.
 pub fn before_launch(data: &DataDir, instance: &Instance, version: &GameVersion) -> Result<()> {
     let game_dir = launch::prepare_home(data, instance)?;
-    if !instance.settings.own_options {
+    let options = || -> Result<()> {
+        if instance.settings.own_options {
+            return Ok(());
+        }
         let mut profile = Profile::load(data)?;
         // Самый первый запуск после обновления: профилем становятся настройки
         // этой сборки — с ними игрок и играл.
@@ -199,26 +208,42 @@ pub fn before_launch(data: &DataDir, instance: &Instance, version: &GameVersion)
             profile.seeded_from = Some(instance.name.clone());
             profile.save(data)?;
         }
-        options::apply(&profile, &game_dir, version)?;
-    }
-    if !instance.settings.own_servers {
-        servers::before_launch(data, &game_dir)?;
-    }
-    Library::new(data).link_into(&instance.id, &game_dir)
+        options::apply(&profile, &game_dir, version)
+    };
+    let servers = || {
+        if instance.settings.own_servers {
+            return Ok(());
+        }
+        servers::before_launch(data, &game_dir)
+    };
+    // Одно не вышло — остальное всё равно делаем: испорченный список серверов
+    // не повод запускать игру без ресурспаков.
+    let done = [
+        options(),
+        servers(),
+        Library::new(data).link_into(&instance.id, &game_dir),
+    ];
+    done.into_iter().collect()
 }
 
 /// После игры: забрать изменённые настройки и список серверов в общие.
 pub fn after_exit(data: &DataDir, instance: &Instance, version: &GameVersion) -> Result<()> {
     let game_dir = launch::home_dir(data, instance);
-    if !instance.settings.own_options {
+    let options = || -> Result<()> {
+        if instance.settings.own_options {
+            return Ok(());
+        }
         let mut profile = Profile::load(data)?;
         options::import(&mut profile, &game_dir, version)?;
-        profile.save(data)?;
-    }
-    if !instance.settings.own_servers {
-        servers::after_exit(data, &game_dir)?;
-    }
-    Ok(())
+        profile.save(data)
+    };
+    let servers = || {
+        if instance.settings.own_servers {
+            return Ok(());
+        }
+        servers::after_exit(data, &game_dir)
+    };
+    [options(), servers()].into_iter().collect()
 }
 
 /// Мир, который открывали в более новой версии, чем запускаемая.

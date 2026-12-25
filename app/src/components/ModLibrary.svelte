@@ -20,7 +20,11 @@
   let target = $state<string | null>(null);
   let confirm = $state<null | { keys: string[] | null; bytes: number; count: number }>(null);
 
+  /// Через сколько дней лаунчер сам убирает ненужный мод; 0 — не убирает.
+  let term = $state(0);
+
   if (!builds.loaded) refresh();
+  api.config().then((c) => (term = c.storage?.unused_mods_days ?? 30)).catch(() => {});
 
   async function load() {
     try {
@@ -33,17 +37,29 @@
   }
   load();
 
-  const unused = (m: LibMod) => m.in_library && m.builds.length === 0;
+  const unused = (m: LibMod) => m.in_library && m.builds.length === 0 && m.stored.length === 0;
+
+  // Свой файл скачать снова неоткуда — сам он не удалится никогда.
+  function fate(m: LibMod): string {
+    if (!m.source) return "свой файл, сам не удалится";
+    if (!term) return "";
+    const since = m.idle_since ?? Date.now() / 1000;
+    const left = Math.ceil(term - (Date.now() / 1000 - since) / 86400);
+    return left > 0 ? `удалится через ${left} дн.` : "удалится при следующей уборке";
+  }
+  const place = { archive: "в архиве", trash: "в корзине", other: "в папке" };
   const shown = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return (lib?.mods ?? []).filter((m) => {
       if (show === "unused" && !unused(m)) return false;
-      if (show === "own" && m.in_library) return false;
+      if (show === "own" && m.source) return false;
       return !q || m.title.toLowerCase().includes(q) || m.file.toLowerCase().includes(q);
     });
   });
   const idle = $derived((lib?.mods ?? []).filter(unused));
-  const ownCount = $derived((lib?.mods ?? []).filter((m) => !m.in_library).length);
+  // Разом удаляются только моды из каталога; свои файлы — если выбрать их.
+  const idleCatalog = $derived(idle.filter((m) => m.source));
+  const ownCount = $derived((lib?.mods ?? []).filter((m) => !m.source).length);
 
   const targets = $derived(
     builds.list
@@ -93,7 +109,7 @@
   }
 
   function askRemove(keys: string[] | null) {
-    const list = keys ? idle.filter((m) => keys.includes(m.key)) : idle;
+    const list = keys ? idle.filter((m) => keys.includes(m.key)) : idleCatalog;
     confirm = { keys, count: list.length, bytes: list.reduce((s, m) => s + m.size, 0) };
   }
 
@@ -108,6 +124,9 @@
     }
   }
 
+  const ownInConfirm = $derived(
+    confirm?.keys ? idle.filter((m) => !m.source && confirm!.keys!.includes(m.key)).length : 0,
+  );
   const pickedIdle = $derived(idle.filter((m) => picked.includes(m.key)).map((m) => m.key));
 </script>
 
@@ -125,9 +144,16 @@
     <span>Модов: <b>{lib.mods.length}</b> · всего <b>{size(lib.total)}</b></span>
     {#if idle.length}
       <span class="muted">· пустуют {idle.length} ({size(lib.unused)})</span>
-      <button class="btn btn-sm" onclick={() => askRemove(null)}><Icon name="trash" size={16} />Удалить неиспользуемые</button>
+      {#if idleCatalog.length}
+        <button class="btn btn-sm" onclick={() => askRemove(null)}><Icon name="trash" size={16} />Удалить неиспользуемые</button>
+      {/if}
     {/if}
   </div>
+  {#if lib.problem}
+    <p class="warn small">
+      <Icon name="warning" size={16} />Не все сборки прочитались, поэтому лишние моды сейчас не удаляются. {lib.problem}
+    </p>
+  {/if}
 
   <div class="bar">
     <label class="search">
@@ -185,15 +211,18 @@
             <span class="name">
               <b>{m.title}</b>
               {#if m.version}<span class="muted small">{m.version}</span>{/if}
-              {#if !m.in_library}<span class="tag" title="Добавлен в сборку вручную, не из каталога">свой файл</span>{/if}
+              {#if !m.source}<span class="tag" title="Добавлен в сборку вручную, не из каталога">свой файл</span>{/if}
             </span>
             <span class="muted small where">
-              {#if m.builds.length === 0}
-                <span class="idle">ни в одной сборке</span>
+              {#if unused(m)}
+                <span class="idle">ни в одной сборке</span>{#if fate(m)}<span>{" · "}{fate(m)}</span>{/if}
               {:else}
                 {#each m.builds as u, i (u.build)}
                   {#if i > 0}<span>, </span>{/if}
                   <button class="link" class:off={!u.enabled} title={u.enabled ? "Открыть сборку" : "Выключен в этой сборке"} onclick={() => openBuild(u.build, "mods")}>{u.name}</button>
+                {/each}
+                {#each m.stored as s, i (i)}
+                  {#if i > 0 || m.builds.length > 0}<span>, </span>{/if}<span>{s.name} ({place[s.place]})</span>
                 {/each}
               {/if}
             </span>
@@ -208,9 +237,14 @@
 {#if confirm}
   <Modal title="Удалить неиспользуемые моды?" width={480} onclose={() => (confirm = null)}>
     <p>
-      Удалится модов: <b>{confirm.count}</b>, освободится <b>{size(confirm.bytes)}</b>. Они не стоят ни в одной сборке; из
+      Удалится модов: <b>{confirm.count}</b>, освободится <b>{size(confirm.bytes)}</b>. Они не нужны ни одной сборке; из
       каталога их можно скачать снова.
     </p>
+    {#if ownInConfirm}
+      <p class="warn small">
+        <Icon name="warning" size={16} />Своих файлов среди них: {ownInConfirm}. Скачать их снова лаунчер не сможет.
+      </p>
+    {/if}
     {#snippet footer()}
       <button class="btn btn-quiet" onclick={() => (confirm = null)}>Отмена</button>
       <button class="btn btn-primary" onclick={removeConfirmed}>Удалить</button>

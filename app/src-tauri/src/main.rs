@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use majorlauncher_core::busy::{self, Hold};
 use majorlauncher_core::{Config, ConfigStore, DataDir, DownloadOptions, Downloader};
 use tauri::window::Color;
 use tauri::{
@@ -100,21 +101,39 @@ impl AppState {
         self.relocation.lock().unwrap().active
     }
 
-    /// Сборка сейчас запускается или идёт — игра держит её файлы и пишет миры.
-    pub fn build_busy(&self, id: &str) -> bool {
+    /// Занять сборку на время изменения: пока жив [`Hold`], её не запустить и
+    /// ничего другого с ней не начать. Отказ — если она запущена (игра держит
+    /// файлы и пишет миры) или с ней уже что-то делается. `what` — что
+    /// делается: «обновляются моды»; `after` — что сделать после игры:
+    /// «удалите её».
+    pub fn hold(&self, data: &DataDir, id: &str, what: &str, after: &str) -> CmdResult<Hold> {
+        // Под замком игры: запуск проверяет занятость тоже под ним, и
+        // одновременно они не начнутся.
         let play = self.play.lock().unwrap();
-        play.status.phase != play::Phase::Idle && play.status.build.as_deref() == Some(id)
-    }
-
-    /// Отказ с понятным текстом, если сборка занята игрой. `after` — что
-    /// сделать после игры: «удалите её», «обновите моды».
-    pub fn ensure_idle(&self, id: &str, after: &str) -> CmdResult<()> {
-        if self.build_busy(id) {
+        if play.status.phase != play::Phase::Idle && play.status.build.as_deref() == Some(id) {
             return Err(format!(
                 "сборка запущена или готовится к запуску — {after} после игры"
             ));
         }
-        Ok(())
+        busy::build(data, id, what).map_err(text)
+    }
+
+    /// То же для короткой правки: два быстрых нажатия подряд — не ошибка,
+    /// второе немного подождёт первое.
+    pub async fn hold_soon(
+        &self,
+        data: &DataDir,
+        id: &str,
+        what: &str,
+        after: &str,
+    ) -> CmdResult<Hold> {
+        for _ in 0..30 {
+            if busy::with_build(data, id).is_none() {
+                break;
+            }
+            majorlauncher_core::cancel::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        self.hold(data, id, what, after)
     }
 }
 
@@ -209,6 +228,9 @@ pub fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .min_inner_size(1024.0, 640.0)
         .center()
         .background_color(Color(r, g, b, 255))
+        // «Вставить» в своём меню полей ввода (components/TextMenu.svelte):
+        // без этого WebView2 спрашивал бы разрешение на чтение буфера обмена.
+        .enable_clipboard_access()
         // Без GPU: 154 → 97 МБ (замер 03.10.2026). Интерфейсу из плиток
         // и кнопок видеокарта не нужна. 3D-скины рисуются без WebGL
         // (lib/skin3d.ts): с WebGL окно выходило за 150 МБ (этап 8).
@@ -331,6 +353,7 @@ fn main() {
             builds::loader_games,
             builds::loader_versions,
             builds::builds_list,
+            builds::builds_broken,
             builds::builds_groups,
             builds::build_create,
             builds::build_update,

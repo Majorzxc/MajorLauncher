@@ -75,6 +75,10 @@ pub enum Error {
     #[error("Ely.by: {0}")]
     ElyService(String),
 
+    /// Сбой на стороне Ely.by или по дороге к нему. Вход игрока ни при чём.
+    #[error("Ely.by сейчас не отвечает ({0}) — попробуйте позже")]
+    ElyUnavailable(String),
+
     #[error("аккаунт «{0}» не найден")]
     AccountNotFound(String),
 
@@ -105,6 +109,11 @@ impl Error {
     /// Ошибка сети (нет соединения, таймаут) — в отличие от ошибок данных.
     pub fn is_network(&self) -> bool {
         matches!(self, Error::Network { .. })
+    }
+
+    /// Ely.by сейчас не ответил по делу: нет связи или сбой у него самого.
+    pub fn is_ely_down(&self) -> bool {
+        self.is_network() || matches!(self, Error::ElyUnavailable(_))
     }
 }
 

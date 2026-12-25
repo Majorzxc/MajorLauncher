@@ -259,6 +259,8 @@ async fn install_with(
         },
         None,
     )?;
+    // Сборка уже видна в списке, но играть в неё и менять её рано.
+    let _hold = crate::busy::build(data, &instance.id, "сборка ещё ставится").ok();
     match fill(dl, data, pack, &index, &instance, progress).await {
         Ok(()) => {
             let mut origin = match known {
@@ -386,20 +388,23 @@ async fn fill(
     })
     .await?;
 
-    for (file, sha1, url) in mods {
-        let (project_id, version_id) = modrinth_ids(&url).unwrap_or_default();
-        lib.register(
-            Folder::Mods,
-            &file,
-            Source {
+    let mods: Vec<(String, Source)> = mods
+        .into_iter()
+        .map(|(file, sha1, url)| {
+            let (project_id, version_id) = modrinth_ids(&url).unwrap_or_default();
+            let source = Source {
                 project_id,
                 version_id,
                 title: file.trim_end_matches(".jar").to_string(),
                 version_number: String::new(),
                 sha1,
-            },
-        )?;
-        lib.link(Folder::Mods, &file, &game_dir)?;
+            };
+            (file, source)
+        })
+        .collect();
+    lib.register(Folder::Mods, mods.clone())?;
+    for (file, _) in &mods {
+        lib.link(Folder::Mods, file, &game_dir)?;
     }
 
     // overrides — для всех, client-overrides — поверх них для игры.

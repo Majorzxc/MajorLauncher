@@ -738,6 +738,8 @@ const SKIP: &[&str] = &[
     "debug",
     "natives",
     ".majorlauncher.json",
+    ".majorlauncher.json.bak",
+    ".majorlauncher.json.broken",
     "profile.json",
     "minecraftinstance.json",
 ];
@@ -802,6 +804,8 @@ pub async fn import(
         },
         None,
     )?;
+    // Сборка уже видна в списке, но играть в неё и менять её рано.
+    let _hold = crate::busy::build(data, &new.id, "сборка ещё копируется").ok();
     let to = data.instance(&new.id);
     // Общая папка игры лаунчера (в ней ещё версии, библиотеки, ассеты).
     let is_root = game.join("launcher_profiles.json").exists()

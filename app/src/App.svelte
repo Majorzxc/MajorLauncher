@@ -3,6 +3,7 @@
   import CrashDialog from "./components/CrashDialog.svelte";
   import Header from "./components/Header.svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import TextMenu from "./components/TextMenu.svelte";
   import Toasts from "./components/Toasts.svelte";
   import BuildPage from "./screens/BuildPage.svelte";
   import Builds from "./screens/Builds.svelte";
@@ -54,11 +55,11 @@
     loadImage();
     setTutorial(config.tutorial);
     dataDir = config.data_dir;
-    if (config.data_dir) {
-      const status = await api.dataDirCheck().catch(() => null);
-      missingDir = status?.missing ?? null;
-      if (status) movedNote(status);
-    }
+    const status = await api.dataDirCheck().catch(() => null);
+    missingDir = status?.missing ?? null;
+    if (status) movedNote(status);
+    // Файл настроек был испорчен — игрок должен знать, что вернулось, а что нет.
+    if (status?.notice) toast(status.notice, { error: true });
     first = !(config.tutorial?.onboarded ?? true) && !missingDir ? "wizard" : !config.data_dir || missingDir ? "data" : null;
     ready = true;
     connectTasks();
@@ -158,6 +159,7 @@
 {/if}
 <svelte:window onmousedown={mouse} onmouseup={mouse} onkeydown={keys} />
 <Toasts />
+<TextMenu />
 <Tooltip />
 <GameLog />
 <Tour />

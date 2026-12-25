@@ -3,6 +3,7 @@
 //! через который игра получает скины Ely.by и пускает на серверы с Ely.by.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine;
 use serde::Deserialize;
@@ -85,6 +86,34 @@ async fn post(http: &Downloader, path: &str, body: serde_json::Value) -> Result<
     Ok((status, bytes.to_vec()))
 }
 
+/// Сколько ждать ответа перед запуском игры. Обычные таймауты загрузок (до
+/// полуминуты на попытку) здесь слишком долгие: игра может стартовать и так.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+const PREFETCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Дождаться ответа, но не дольше `limit`.
+async fn within<T>(limit: Duration, answer: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(limit, answer)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::ElyUnavailable(format!(
+                "нет ответа за {} с",
+                limit.as_secs()
+            )))
+        })
+}
+
+/// Ошибка от самого Ely.by — всегда JSON с описанием. Без него отвечает не он:
+/// его защита от перегрузки, страница блокировки провайдера, вход в чужой Wi-Fi.
+/// А 408, 429 и 5xx — временный сбой, что бы внутри ни лежало.
+fn unavailable(status: u16, bytes: &[u8]) -> Option<Error> {
+    let explained = serde_json::from_slice::<ErrorResponse>(bytes)
+        .is_ok_and(|e| e.error.is_some() || e.error_message.is_some());
+    (matches!(status, 408 | 429 | 500..=599) || !explained)
+        .then(|| Error::ElyUnavailable(format!("код {status}")))
+}
+
 fn parse_login(call: Call, status: u16, bytes: &[u8]) -> Result<Login> {
     if status != 200 {
         return Err(map_error(call, status, bytes));
@@ -101,6 +130,9 @@ fn parse_login(call: Call, status: u16, bytes: &[u8]) -> Result<Login> {
 }
 
 fn map_error(call: Call, status: u16, bytes: &[u8]) -> Error {
+    if let Some(e) = unavailable(status, bytes) {
+        return e;
+    }
     let err: ErrorResponse = serde_json::from_slice(bytes).unwrap_or_default();
     let message = err.error_message.unwrap_or_default();
     if message.to_lowercase().contains("two factor") {
@@ -144,19 +176,23 @@ pub async fn refresh(http: &Downloader, access_token: &str, client_token: &str) 
         "clientToken": client_token,
         "requestUser": false,
     });
-    let (status, bytes) = post(http, "/auth/refresh", body).await?;
+    let (status, bytes) = within(REFRESH_TIMEOUT, post(http, "/auth/refresh", body)).await?;
     parse_login(Call::Refresh, status, &bytes)
 }
 
-/// Действует ли токен. Ошибка — только если до Ely.by не достучаться.
+/// Действует ли токен. Ошибка — только если Ely.by не ответил по делу: нет
+/// связи или сбой у него самого.
 pub async fn validate(http: &Downloader, access_token: &str) -> Result<bool> {
-    let (status, _) = post(
-        http,
-        "/auth/validate",
-        json!({ "accessToken": access_token }),
-    )
-    .await?;
-    Ok(status == 200)
+    let body = json!({ "accessToken": access_token });
+    let (status, bytes) = within(CHECK_TIMEOUT, post(http, "/auth/validate", body)).await?;
+    token_alive(status, &bytes)
+}
+
+fn token_alive(status: u16, bytes: &[u8]) -> Result<bool> {
+    if (200..300).contains(&status) {
+        return Ok(true);
+    }
+    unavailable(status, bytes).map_or(Ok(false), Err)
 }
 
 /// Отозвать токен при удалении аккаунта из лаунчера.
@@ -201,7 +237,7 @@ pub async fn agent(data: &DataDir, http: &Downloader) -> Result<Agent> {
         .await?;
     }
     // Без описания игра запросит его сама — это не ошибка, только чуть дольше старт.
-    let prefetched = match http.get_bytes(AUTHLIB_API).await {
+    let prefetched = match within(PREFETCH_TIMEOUT, http.get_bytes(AUTHLIB_API)).await {
         Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
         Err(e) => {
             tracing::warn!("не удалось заранее получить описание Ely.by: {e}");
@@ -242,8 +278,47 @@ mod tests {
         ));
         assert!(matches!(
             parse_login(Call::Authenticate, 500, b"oops"),
+            Err(Error::ElyUnavailable(_))
+        ));
+        let other = br#"{"error":"IllegalArgumentException","errorMessage":"credentials can not be null."}"#;
+        assert!(matches!(
+            parse_login(Call::Refresh, 400, other),
             Err(Error::ElyService(_))
         ));
+    }
+
+    /// Сбой у Ely.by — не «вход устарел»: иначе игра не запускалась бы даже в
+    /// одиночную, пока Ely.by не починят.
+    #[test]
+    fn outage_is_not_a_dead_token() {
+        let dead = br#"{"error":"ForbiddenOperationException","errorMessage":"Token expired."}"#;
+        assert!(token_alive(200, b"").unwrap());
+        assert!(!token_alive(401, dead).unwrap());
+        assert!(!token_alive(403, dead).unwrap());
+        // Перегрузка, ошибка сервера, чужая страница вместо ответа.
+        for (status, body) in [
+            (503, &b""[..]),
+            (429, dead),
+            (502, b"<html>Bad Gateway</html>"),
+            (403, b"<html>Access denied</html>"),
+        ] {
+            let e = token_alive(status, body).unwrap_err();
+            assert!(e.is_ely_down(), "{status}: {e}");
+            let e = parse_login(Call::Refresh, status, body).unwrap_err();
+            assert!(e.is_ely_down(), "{status}: {e}");
+        }
+        // Настоящий отказ — вход и правда устарел.
+        assert!(matches!(
+            parse_login(Call::Refresh, 401, dead),
+            Err(Error::ElySessionExpired)
+        ));
+    }
+
+    #[tokio::test]
+    async fn slow_answer_is_an_outage() {
+        let never = std::future::pending::<Result<()>>();
+        let e = within(Duration::from_millis(20), never).await.unwrap_err();
+        assert!(e.is_ely_down(), "{e}");
     }
 
     // Сетевые проверки на настоящем Ely.by. На автосборке не запускаются:

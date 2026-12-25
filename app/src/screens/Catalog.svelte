@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   // Каталог Modrinth (раздел 5.4 ТЗ): одна выдача с вкладками, «Куда ставить»
   // вверху, по умолчанию — только то, что подходит к выбранной сборке.
   import NewBuildDialog from "../components/catalog/NewBuildDialog.svelte";
@@ -178,6 +179,20 @@
   });
 
   const when = (iso: string) => ago(Math.floor(Date.parse(iso) / 1000));
+
+  // Страница мода встаёт на место списка. Место в списке запоминаем до замены
+  // и возвращаемся к нему — кнопкой, Alt+← или боковой кнопкой мыши.
+  let place = 0;
+  let opened: string | null = catalog.project;
+  $effect.pre(() => {
+    const next = catalog.project;
+    if (next === opened) return;
+    const scroller = document.querySelector("main");
+    if (next && !opened) place = scroller?.scrollTop ?? 0;
+    opened = next;
+    const top = next ? 0 : place;
+    tick().then(() => scroller?.scrollTo({ top }));
+  });
 </script>
 
 {#if catalog.project}

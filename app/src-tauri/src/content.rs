@@ -56,11 +56,16 @@ pub async fn build_add_files(
     folder: Folder,
     paths: Vec<String>,
 ) -> CmdResult<Vec<String>> {
-    if folder == Folder::Mods {
-        state.ensure_idle(&id, "добавляйте моды")?;
-    }
-    let (dir, folder) = place(&state, &id, folder)?;
     let data = state.data()?;
+    let _hold = match folder {
+        Folder::Mods => Some(
+            state
+                .hold_soon(&data, &id, "добавляются моды", "добавляйте моды")
+                .await?,
+        ),
+        _ => None,
+    };
+    let (dir, folder) = place(&state, &id, folder)?;
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
     blocking(move || {
         if folder == Folder::Mods {
@@ -79,9 +84,15 @@ pub fn build_set_enabled(
     file: String,
     enabled: bool,
 ) -> CmdResult<String> {
-    if folder == Folder::Mods {
-        state.ensure_idle(&id, "включайте и выключайте моды")?;
-    }
+    let _hold = match folder {
+        Folder::Mods => Some(state.hold(
+            &state.data()?,
+            &id,
+            "меняются моды",
+            "включайте и выключайте моды",
+        )?),
+        _ => None,
+    };
     let (dir, folder) = place(&state, &id, folder)?;
     content::set_enabled(&dir, folder, &file, enabled).map_err(text)
 }

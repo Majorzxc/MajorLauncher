@@ -610,6 +610,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       return {
         missing: url.has("missing") ? "G:\\MajorLauncherData" : null,
         moved: url.has("moved") ? ["G:\\MajorLauncherData", "H:\\MajorLauncherData"] : null,
+        notice: url.has("restored") ? "Файл настроек был повреждён — лаунчер вернул прошлые настройки." : null,
       } as T;
     case "data_dir_suggestion":
     case "inspect_dir": {
@@ -738,6 +739,10 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
         has_cover: !!b.cover,
         archive_size: b.archived ? 310 * 1024 * 1024 : null,
       })) as Entry[] as T;
+    case "builds_broken":
+      return (url.has("broken")
+        ? [{ id: "tehno", archived: false, error: "не удалось разобрать описание сборки: EOF while parsing a value" }]
+        : []) as T;
     case "builds_groups":
       return [...new Set([...d.groups, ...d.builds.flatMap((b) => (b.group ? [b.group] : []))])] as T;
     // Каталог: в браузере — настоящий Modrinth (он отвечает и сайтам).

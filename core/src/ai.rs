@@ -187,9 +187,14 @@ impl AiSettings {
 
     /// После этой игры спросить ИИ самому?
     pub fn auto_for(&self, analysis: &Analysis, crashed: bool) -> bool {
+        // Не узнав причину, разбор всё равно пишет находку — с этой пометкой.
+        let known = analysis
+            .critical
+            .iter()
+            .any(|f| f.rule != crate::analyzer::UNKNOWN);
         self.enabled
-            && ((self.auto_unknown && crashed && analysis.critical.is_empty())
-                || (self.auto_critical && !analysis.critical.is_empty())
+            && ((self.auto_unknown && crashed && !known)
+                || (self.auto_critical && known)
                 || (self.auto_warnings && !analysis.warnings.is_empty()))
     }
 }

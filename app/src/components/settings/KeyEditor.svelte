@@ -118,6 +118,9 @@
   }
   .what {
     flex: 1;
+    /* Длинный код действия переносится, а не сдвигает кнопку. */
+    min-width: 0;
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     font-size: var(--fs-14);
@@ -148,6 +151,7 @@
     color: var(--accent);
   }
   .reset-space {
+    flex: none;
     width: 82px;
   }
   h3 {
