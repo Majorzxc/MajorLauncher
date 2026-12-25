@@ -781,7 +781,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
         current: "0.1.0",
         available: url.has("lupdate")
           ? {
-              version: "1.0.0",
+              version: "1.0.1",
               beta: false,
               notes: `## Что нового
 
@@ -790,7 +790,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
 
 [Все изменения](https://github.com/Majorzxc/MajorLauncher)`,
               published: "2026-11-10T12:00:00Z",
-              page: "https://github.com/Majorzxc/MajorLauncher/releases/tag/v1.0.0",
+              page: "https://github.com/Majorzxc/MajorLauncher/releases/tag/v1.0.1",
               size: 4_600_000,
             }
           : null,
