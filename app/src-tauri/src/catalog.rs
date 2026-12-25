@@ -4,8 +4,8 @@
 use majorlauncher_core::catalog::{self, Installed, Plan, SearchRequest, Target, VersionView};
 use majorlauncher_core::modrinth::{self, Category, Project, ProjectType, SearchResult};
 
-use majorlauncher_core::Builds;
 use majorlauncher_core::paths::DataDir;
+use majorlauncher_core::{Builds, busy};
 use tauri::{AppHandle, State};
 
 use crate::{AppState, CmdResult, text};
@@ -104,6 +104,7 @@ pub async fn modpack_install(
     label: Option<String>,
 ) -> CmdResult<majorlauncher_core::Instance> {
     let data = state.data()?;
+    let _hold = busy::shared(&data, "ставится сборка из каталога").map_err(text)?;
     let task = crate::tasks::start(
         &app,
         label.unwrap_or_else(|| "Сборка из каталога".into()),
@@ -140,6 +141,7 @@ pub async fn mrpack_import(
     name: Option<String>,
 ) -> CmdResult<majorlauncher_core::Instance> {
     let data = state.data()?;
+    let _hold = busy::shared(&data, "ставится сборка из файла").map_err(text)?;
     let file = std::path::PathBuf::from(&path);
     let title = file.file_stem().map_or_else(
         || "Сборка из файла".into(),
@@ -177,10 +179,14 @@ pub async fn catalog_install(
 ) -> CmdResult<Vec<String>> {
     let data = state.data()?;
     let label = label.unwrap_or_else(|| "Установка из каталога".into());
-    if let Target::Build { id } = &target {
-        state.ensure_idle(id, "ставьте в неё")?;
-        crate::snapshots::before_async(&data, id, format!("перед установкой: {label}")).await?;
-    }
+    let _hold = match &target {
+        Target::Build { id } => {
+            let hold = state.hold(&data, id, "идёт установка из каталога", "ставьте в неё")?;
+            crate::snapshots::before_async(&data, id, format!("перед установкой: {label}")).await?;
+            hold
+        }
+        _ => busy::shared(&data, "идёт установка из каталога").map_err(text)?,
+    };
     let task = crate::tasks::start(&app, label, place(&data, &target));
     let progress = task.progress();
     let result = catalog::install(&state.http, &data, &target, kind, &versions, &progress).await;

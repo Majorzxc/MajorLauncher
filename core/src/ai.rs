@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::analyzer::Analysis;
+use crate::download::Downloader;
 use crate::error::{Error, Result};
 use crate::paths::DataDir;
 
@@ -146,7 +147,7 @@ impl Default for AiSettings {
 }
 
 /// Модель Claude, если игрок не выбрал другую.
-pub const CLAUDE_MODEL: &str = "claude-opus-5-5";
+pub const CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 impl AiSettings {
     pub fn url(&self) -> String {
@@ -187,9 +188,14 @@ impl AiSettings {
 
     /// После этой игры спросить ИИ самому?
     pub fn auto_for(&self, analysis: &Analysis, crashed: bool) -> bool {
+        // Не узнав причину, разбор всё равно пишет находку — с этой пометкой.
+        let known = analysis
+            .critical
+            .iter()
+            .any(|f| f.rule != crate::analyzer::UNKNOWN);
         self.enabled
-            && ((self.auto_unknown && crashed && analysis.critical.is_empty())
-                || (self.auto_critical && !analysis.critical.is_empty())
+            && ((self.auto_unknown && crashed && !known)
+                || (self.auto_critical && known)
                 || (self.auto_warnings && !analysis.warnings.is_empty()))
     }
 }
@@ -199,7 +205,7 @@ impl AiSettings {
 pub struct Answer {
     /// Секунды с 1970 года.
     pub at: u64,
-    /// Сервис и модель — «Claude · claude-opus-5-5».
+    /// Сервис и модель — «Claude · claude-opus-5-6».
     pub by: String,
     /// Markdown.
     pub text: String,
@@ -468,6 +474,9 @@ pub fn sanitize(text: &str, private: &Private) -> String {
     static ARG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)(--(?:accessToken|clientId|xuid|session)\s+)(\S+)").unwrap()
     });
+    // Логин и пароль внутри адреса: `http://ivan:secret@host`.
+    static LOGIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"([A-Za-z][\w+.-]*://)[^\s/"'<>]+@"#).unwrap());
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}").unwrap()
     });
@@ -499,6 +508,7 @@ pub fn sanitize(text: &str, private: &Private) -> String {
     s = JWT.replace_all(&s, "<token>").into_owned();
     s = SECRET.replace_all(&s, "${1}${2}<hidden>").into_owned();
     s = ARG.replace_all(&s, "${1}<hidden>").into_owned();
+    s = LOGIN.replace_all(&s, "${1}<hidden>@").into_owned();
     s = EMAIL.replace_all(&s, "<email>").into_owned();
     s = SERVER.replace_all(&s, "${1}<server>").into_owned();
     // IP. Четыре числа через точку бывают и версией («Java 17.0.10.7»),
@@ -693,7 +703,7 @@ pub struct Prepared {
     pub bytes: usize,
     /// Примерно: ~4 байта на токен.
     pub tokens: usize,
-    /// Куда уйдёт: «Claude · claude-opus-5-5».
+    /// Куда уйдёт: «Claude · claude-opus-5-6».
     pub to: String,
 }
 
@@ -706,12 +716,14 @@ pub fn prepared(settings: &AiSettings, text: String) -> Prepared {
     }
 }
 
-fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+fn client(dl: &Downloader) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
         .user_agent(format!("MajorLauncher/{}", crate::VERSION))
         .connect_timeout(Duration::from_secs(15))
         // Модели с размышлением отвечают до пары минут.
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(300));
+    // Тот же прокси, что у загрузок; к Ollama на этом ПК — напрямую.
+    dl.with_proxy(builder)?
         .build()
         .map_err(|e| Error::Other(format!("не удалось создать HTTP-клиент: {e}")))
 }
@@ -790,12 +802,13 @@ fn bases(settings: &AiSettings) -> Vec<String> {
 /// Запрос к API: `body` — POST с JSON, без него — GET. Возвращает ответ и
 /// адрес, по которому API нашёлся.
 async fn call(
+    dl: &Downloader,
     settings: &AiSettings,
     key: Option<&str>,
     path: &str,
     body: Option<&Value>,
 ) -> Result<(Value, String)> {
-    let client = client()?;
+    let client = client(dl)?;
     let bases = bases(settings);
     let mut not_api = None;
     for (i, base) in bases.iter().enumerate() {
@@ -835,12 +848,23 @@ async fn call(
     unreachable!("хотя бы один адрес")
 }
 
-async fn post(settings: &AiSettings, key: Option<&str>, path: &str, body: &Value) -> Result<Value> {
-    Ok(call(settings, key, path, Some(body)).await?.0)
+async fn post(
+    dl: &Downloader,
+    settings: &AiSettings,
+    key: Option<&str>,
+    path: &str,
+    body: &Value,
+) -> Result<Value> {
+    Ok(call(dl, settings, key, path, Some(body)).await?.0)
 }
 
 /// Спросить ИИ. `text` — уже очищенный запрос (тот, что видел игрок).
-pub async fn ask(settings: &AiSettings, key: Option<&str>, text: &str) -> Result<Answer> {
+pub async fn ask(
+    dl: &Downloader,
+    settings: &AiSettings,
+    key: Option<&str>,
+    text: &str,
+) -> Result<Answer> {
     settings.check()?;
     if settings.provider.needs_key() && key.is_none_or(str::is_empty) {
         return Err(Error::Other(format!(
@@ -857,7 +881,7 @@ pub async fn ask(settings: &AiSettings, key: Option<&str>, text: &str) -> Result
                 "system": SYSTEM,
                 "messages": [{ "role": "user", "content": text }],
             });
-            let v = post(settings, key, "/messages", &body).await?;
+            let v = post(dl, settings, key, "/messages", &body).await?;
             let stop = v.get("stop_reason").and_then(Value::as_str).unwrap_or("");
             if stop == "refusal" {
                 return Err(Error::Other(
@@ -882,7 +906,7 @@ pub async fn ask(settings: &AiSettings, key: Option<&str>, text: &str) -> Result
                     { "role": "user", "content": text },
                 ],
             });
-            let v = post(settings, key, "/chat/completions", &body).await?;
+            let v = post(dl, settings, key, "/chat/completions", &body).await?;
             let choice = v.pointer("/choices/0");
             let text = choice
                 .and_then(|c| c.pointer("/message/content"))
@@ -926,11 +950,11 @@ fn strip_thinking(text: &str) -> String {
 }
 
 /// Модели сервиса — для выбора в настройках.
-pub async fn models(settings: &AiSettings, key: Option<&str>) -> Result<Models> {
+pub async fn models(dl: &Downloader, settings: &AiSettings, key: Option<&str>) -> Result<Models> {
     if settings.url().is_empty() {
         return Err(Error::Other("сначала укажите адрес сервиса".into()));
     }
-    let (v, url) = call(settings, key, "/models", None).await?;
+    let (v, url) = call(dl, settings, key, "/models", None).await?;
     let mut list: Vec<String> = v
         .get("data")
         .or(v.get("models"))
@@ -1181,18 +1205,77 @@ Fabric Loader 0.15.11 for 1.20.1, Java 17.0.10.7 com.mojang:authlib:4.0.43";
             model: "gpt-6-luna".into(),
             ..AiSettings::default()
         };
-        let m = models(&settings, Some("k")).await.unwrap();
+        // Прокси в никуда: к сервису на этом же ПК он не нужен.
+        let dl = proxied("http://127.0.0.1:9");
+        let m = models(&dl, &settings, Some("k")).await.unwrap();
         assert_eq!(m.list, ["a-model", "gpt-6-luna"]);
         assert_eq!(m.url, format!("http://127.0.0.1:{port}/v1"));
-        let a = ask(&settings, Some("k"), "лог").await.unwrap();
+        let a = ask(&dl, &settings, Some("k"), "лог").await.unwrap();
         assert_eq!(a.text, "**Причина** — мод.");
         // Указан неверный путь и с /v1 — понятная ошибка, а не «непонятный ответ».
         let wrong = AiSettings {
             url: format!("http://127.0.0.1:{port}/api/v1"),
             ..settings
         };
-        let e = ask(&wrong, Some("k"), "лог").await.unwrap_err().to_string();
+        let e = ask(&dl, &wrong, Some("k"), "лог")
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("веб-страница, а не API"), "{e}");
+    }
+
+    fn proxied(proxy: &str) -> Downloader {
+        Downloader::new(crate::download::DownloadOptions {
+            proxy: Some(proxy.into()),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    /// Прокси из настроек действует и на ИИ: без него запрос ушёл бы напрямую.
+    #[tokio::test]
+    async fn requests_go_through_the_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).await.unwrap();
+            let body = r#"{"data":[{"id":"m"}]}"#;
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            s.write_all(format!("{head}{body}").as_bytes())
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let settings = AiSettings {
+            enabled: true,
+            provider: Provider::Custom,
+            url: "http://service.invalid/v1".into(),
+            ..AiSettings::default()
+        };
+        let m = models(&proxied(&format!("http://{addr}")), &settings, None)
+            .await
+            .unwrap();
+        assert_eq!(m.list, ["m"]);
+        let request = seen.await.unwrap();
+        assert!(
+            request.starts_with("GET http://service.invalid/v1/models"),
+            "{request}"
+        );
+    }
+
+    /// Логин внутри адреса в запрос не попадает.
+    #[test]
+    fn logins_in_urls_are_hidden() {
+        let s = sanitize(
+            "proxy http://ivan:p%40ss@10.0.0.5:3128 failed",
+            &Private::new(),
+        );
+        assert!(!s.contains("ivan") && !s.contains("p%40ss"), "{s}");
+        let same = "see https://modrinth.com/mod/sodium";
+        assert_eq!(sanitize(same, &Private::new()), same);
     }
 
     #[test]

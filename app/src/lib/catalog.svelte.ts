@@ -132,8 +132,11 @@ export async function installModpack(project: string, version: string | null, ti
 
 export async function install(project: string, kind: ProjectType, version: string | null = null) {
   if (kind === "modpack") return installModpack(project, version, null);
-  const pick = catalog.pick;
-  if (!pick) return;
+  // Второе нажатие, пока первое считает план, поставило бы всё дважды.
+  if (!catalog.pick || busy.has(project)) return;
+  // Куда ставить — запоминаем сейчас: пока считается план и открыто окно с
+  // вопросом, выбор вверху каталога могли сменить.
+  let pick = catalog.pick;
   busy.add(project);
   try {
     const plan = await api.catalogPlan(target(pick), kind, project, version);
@@ -149,12 +152,15 @@ export async function install(project: string, kind: ProjectType, version: strin
     // «Новая сборка» становится настоящей только сейчас.
     if (pick.kind === "new") {
       const b = await api.create(pick.name, pick.game, { loader: pick.loader, version: pick.loaderVersion }, null);
-      catalog.pick = { kind: "build", id: b.id };
+      const made: Pick = { kind: "build", id: b.id };
+      // Сменить выбор вверху — только если его с тех пор не трогали.
+      if (catalog.pick === pick) catalog.pick = made;
+      pick = made;
       await refresh();
       toast(`Создана сборка «${b.name}»`);
     }
     const titles = await api.catalogInstall(
-      target(catalog.pick!),
+      target(pick),
       kind,
       plan.items.map((i) => i.version_id),
       plan.items.map((i) => i.title).join(", "),

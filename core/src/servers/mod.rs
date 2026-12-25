@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, IoContext, Result};
 use crate::nbt::{self, Tag};
-use crate::paths::DataDir;
+use crate::paths::{DataDir, write_atomic, write_safe};
 
 /// Сборка уже отдала свои серверы в общий список (делается один раз).
 /// Внутри — тот список, что положили в сборку перед запуском: по нему после
@@ -137,21 +137,40 @@ fn to_server(index: usize, t: &Tag) -> Server {
     }
 }
 
+/// Что нашлось на месте списка.
+enum Stored {
+    Missing,
+    Good(Vec<u8>, Tag),
+    /// Не читается, и запасной копии нет. Сам файл отложен рядом, в `*.broken`.
+    Broken,
+}
+
+/// Прочитать список; испорченный — взять из запасной копии, если она есть.
+fn read(path: &Path) -> Result<Stored> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::Missing),
+        Err(e) => return Err(e).at(path),
+    };
+    if let Some(root) = nbt::parse(&bytes) {
+        return Ok(Stored::Good(bytes, root));
+    }
+    crate::paths::keep_broken(path, &bytes);
+    let spare = crate::paths::restore_backup(path, |b| Some((b.to_vec(), nbt::parse(b)?)));
+    Ok(spare.map_or(Stored::Broken, |(bytes, root)| Stored::Good(bytes, root)))
+}
+
 /// Записи файла. Нет файла — пустой список; битый — ошибка, а не пустой
 /// список: иначе первая же правка затёрла бы его.
 fn load(path: &Path) -> Result<Vec<Tag>> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).at(path),
-    };
-    let root = nbt::parse(&bytes).ok_or_else(|| {
-        Error::Other(format!(
+    match read(path)? {
+        Stored::Missing => Ok(Vec::new()),
+        Stored::Good(_, root) => Ok(entries(&root)),
+        Stored::Broken => Err(Error::Other(format!(
             "список серверов {} повреждён — откройте его в игре или удалите файл",
             path.display()
-        ))
-    })?;
-    Ok(entries(&root))
+        ))),
+    }
 }
 
 fn entries(root: &Tag) -> Vec<Tag> {
@@ -166,10 +185,7 @@ fn root_of(servers: Vec<Tag>) -> Tag {
 }
 
 fn save(path: &Path, servers: Vec<Tag>) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).at(dir)?;
-    }
-    nbt::write_file(path, &root_of(servers)).at(path)
+    write_safe(path, &nbt::write(&root_of(servers)))
 }
 
 /// Список серверов файла (и скрытые — окно само решает, показывать ли их).
@@ -336,28 +352,43 @@ pub fn update_icons(path: &Path, icons: &[(String, Option<String>)]) -> Result<b
     Ok(changed)
 }
 
+/// Перед запуском: общий список — в сборку. Нечитаемым файлом целый список
+/// сборки не затирается: наоборот, по нему общий начинается заново.
 pub fn before_launch(data: &DataDir, game_dir: &Path) -> Result<()> {
     let _guard = lock();
     let shared = shared_path(data);
     let local = game_dir.join("servers.dat");
     let mark = game_dir.join(MERGED);
-    if !mark.exists() {
+    let first = !mark.exists();
+    let own = nbt::read_file(&local);
+    let given = match (read(&shared)?, own) {
         // Первый запуск сборки с общим списком: её серверы добавляются в
         // общий, а не пропадают под ним.
-        if let Some(own) = nbt::read_file(&local) {
-            let merged = merge(nbt::read_file(&shared), own);
-            nbt::write_file(&shared, &merged).at(&shared)?;
+        (Stored::Good(bytes, common), Some(own)) if first => {
+            let merged = nbt::write(&merge(Some(common), own));
+            if merged != bytes {
+                write_safe(&shared, &merged)?;
+            }
+            merged
         }
-    }
-    std::fs::create_dir_all(game_dir).at(game_dir)?;
-    let given = match std::fs::read(&shared) {
-        Ok(bytes) => {
-            std::fs::write(&local, &bytes).at(&local)?;
+        (Stored::Good(bytes, _), _) => bytes,
+        // Общего списка нет или он испорчен. Список сборки — его прошлая копия.
+        (Stored::Broken, Some(own)) => {
+            tracing::warn!("общий список серверов повреждён — восстановлен по списку сборки");
+            let bytes = nbt::write(&merge(None, own));
+            write_safe(&shared, &bytes)?;
             bytes
         }
-        Err(_) => Vec::new(),
+        (Stored::Missing, Some(own)) if first => {
+            let bytes = nbt::write(&merge(None, own));
+            write_safe(&shared, &bytes)?;
+            bytes
+        }
+        // Дать сборке нечего — её список остаётся как есть.
+        (Stored::Missing | Stored::Broken, _) => return write_atomic(&mark, b""),
     };
-    std::fs::write(&mark, given).at(&mark)
+    write_atomic(&local, &given)?;
+    write_atomic(&mark, &given)
 }
 
 /// После игры: изменения игры переходят в общий список. Если и лаунчер менял
@@ -374,20 +405,26 @@ pub fn after_exit(data: &DataDir, game_dir: &Path) -> Result<()> {
         return Ok(());
     };
     let given = std::fs::read(game_dir.join(MERGED)).unwrap_or_default();
-    let now = std::fs::read(&shared).ok();
-    if now.as_deref() == Some(&bytes[..]) || (!given.is_empty() && given == bytes) {
+    if !given.is_empty() && given == bytes {
         // Игра список не меняла.
         return Ok(());
     }
-    let base = nbt::parse(&given);
-    let current = now.as_deref().and_then(nbt::parse);
-    match (base, current) {
+    let Stored::Good(now, current) = read(&shared)? else {
+        return write_safe(&shared, &bytes);
+    };
+    if now == bytes {
+        return Ok(());
+    }
+    match nbt::parse(&given) {
         // Лаунчер его тоже правил — сливаем.
-        (Some(base), Some(current)) if now.as_deref() != Some(&given[..]) => {
+        Some(base) if now != given => {
             let out = merge3(&entries(&base), &entries(&game), entries(&current));
-            nbt::write_file(&shared, &root_of(out)).at(&shared)
+            write_safe(&shared, &nbt::write(&root_of(out)))
         }
-        _ => std::fs::write(&shared, bytes).at(&shared),
+        Some(_) => write_safe(&shared, &bytes),
+        // При запуске общего списка не было, он появился, пока игра шла: в нём
+        // остаются и серверы из лаунчера, и серверы из игры.
+        None => write_safe(&shared, &nbt::write(&merge(Some(current), game))),
     }
 }
 
@@ -622,11 +659,79 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert!(!all[2].hidden);
 
+        // Испорченный файл возвращается из запасной копии.
         std::fs::write(&path, b"garbage").unwrap();
+        assert_eq!(list(&path).unwrap(), all);
+        let aside = root.path().join("servers.dat.broken");
+        assert_eq!(std::fs::read(aside).unwrap(), b"garbage");
+
+        std::fs::write(&path, b"garbage").unwrap();
+        std::fs::remove_file(root.path().join("servers.dat.bak")).unwrap();
         assert!(list(&path).is_err());
         assert!(
             add(&path, "x", "y.org").is_err(),
             "битый файл не перезаписывается"
         );
+        assert_eq!(std::fs::read(&path).unwrap(), b"garbage");
+    }
+
+    /// Общий список испорчен: списки сборок целы, и он собирается по ним.
+    #[test]
+    fn broken_shared_list_does_not_wipe_builds() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let shared = shared_path(&data);
+        let game = root.path().join("game");
+        let local = game.join("servers.dat");
+        add(&shared, "A", "a.org").unwrap();
+        add(&shared, "B", "b.org").unwrap();
+        before_launch(&data, &game).unwrap();
+        after_exit(&data, &game).unwrap();
+        let spoil = |backup: bool| {
+            std::fs::write(&shared, b"\x0a\x00").unwrap();
+            if backup {
+                std::fs::write(root.path().join("servers.dat.bak"), b"").unwrap();
+            }
+        };
+
+        // Есть запасная копия — в ней последнее, что было в общем списке.
+        add(&shared, "C", "c.org").unwrap();
+        spoil(false);
+        before_launch(&data, &game).unwrap();
+        assert_eq!(ips(&local), ["a.org", "b.org", "c.org"]);
+        assert_eq!(ips(&shared), ["a.org", "b.org", "c.org"]);
+
+        // Нет и её — по списку сборки, даже если это её первый запуск.
+        for first in [false, true] {
+            spoil(true);
+            if first {
+                std::fs::remove_file(game.join(MERGED)).unwrap();
+            }
+            before_launch(&data, &game).unwrap();
+            assert_eq!(ips(&local), ["a.org", "b.org", "c.org"]);
+            assert_eq!(ips(&shared), ["a.org", "b.org", "c.org"]);
+        }
+
+        // Новой сборке дать нечего: общий список ждёт сборку, где он цел.
+        spoil(true);
+        let fresh = root.path().join("fresh");
+        before_launch(&data, &fresh).unwrap();
+        assert!(!fresh.join("servers.dat").exists());
+        assert!(list(&shared).is_err());
+        before_launch(&data, &game).unwrap();
+        assert_eq!(ips(&shared), ["a.org", "b.org", "c.org"]);
+    }
+
+    /// Общего списка не было, и его завели в лаунчере, пока шла игра.
+    #[test]
+    fn list_started_during_the_game_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let game = root.path().join("game");
+        before_launch(&data, &game).unwrap();
+        add(&shared_path(&data), "Из лаунчера", "a.org").unwrap();
+        add(&game.join("servers.dat"), "Из игры", "b.org").unwrap();
+        after_exit(&data, &game).unwrap();
+        assert_eq!(ips(&shared_path(&data)), ["a.org", "b.org"]);
     }
 }

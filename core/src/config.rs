@@ -2,12 +2,14 @@
 //! и как выглядит окно. Крошечный файл в папке настроек Windows (её выбирает
 //! окно лаунчера), всё тяжёлое — в папке данных.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::datadir::{self, Located};
-use crate::error::{Error, IoContext, Result, json};
+use crate::error::{Error, IoContext, Result};
+use crate::paths::{Stored, keep_broken, read_backup, read_stored, write_safe};
 
 /// Тема окна. Готовых тем две — чёрная и белая (раздел 6.0 ТЗ), остальное
 /// игрок настраивает своими цветами.
@@ -238,6 +240,10 @@ pub struct StorageSettings {
     /// Сколько дней удалённая сборка лежит в корзине.
     #[serde(default = "default_trash_days")]
     pub trash_days: u32,
+    /// Через сколько дней убирать из библиотеки мод из каталога, который не
+    /// нужен ни одной сборке. 0 — не убирать.
+    #[serde(default = "default_trash_days")]
+    pub unused_mods_days: u32,
 }
 
 fn default_keep() -> u32 {
@@ -254,6 +260,7 @@ impl Default for StorageSettings {
             auto_snapshots: true,
             keep_snapshots: default_keep(),
             trash_days: default_trash_days(),
+            unused_mods_days: default_trash_days(),
         }
     }
 }
@@ -313,24 +320,126 @@ pub struct Config {
 pub struct ConfigStore {
     path: PathBuf,
     config: Config,
+    /// Что случилось с файлом настроек при загрузке — игроку, один раз.
+    notice: Option<String>,
+}
+
+/// Прочитать файл настроек. Занятый файл (его проверяет антивирус) — не повод
+/// начинать с чистых настроек: пробуем ещё несколько раз.
+fn read_file(path: &Path) -> Result<Stored<Value>> {
+    let mut left = 5;
+    loop {
+        match read_stored(path, "настройки лаунчера") {
+            Err(Error::Io { .. }) if left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Разобрать настройки, пропуская то, что не читается: одно незнакомое значение
+/// (файл от более новой версии, правка руками) не сбрасывает остальные.
+/// Возвращает и имена пропущенного.
+fn tolerant(raw: Value) -> (Config, Vec<String>) {
+    if let Ok(config) = serde_json::from_value(raw.clone()) {
+        return (config, Vec::new());
+    }
+    let Value::Object(fields) = raw else {
+        return (Config::default(), vec!["всё".into()]);
+    };
+    let reads = |good: &Map<String, Value>| {
+        serde_json::from_value::<Config>(Value::Object(good.clone())).is_ok()
+    };
+    let mut good = Map::new();
+    let mut lost = Vec::new();
+    for (name, value) in fields {
+        good.insert(name.clone(), value.clone());
+        if reads(&good) {
+            continue;
+        }
+        good.remove(&name);
+        // Раздел настроек — по одному полю: целым остаётся всё, что читается.
+        let Value::Object(section) = value else {
+            lost.push(name);
+            continue;
+        };
+        let mut kept = Map::new();
+        for (field, v) in section {
+            kept.insert(field.clone(), v);
+            good.insert(name.clone(), Value::Object(kept.clone()));
+            if !reads(&good) {
+                kept.remove(&field);
+                lost.push(format!("{name}.{field}"));
+            }
+        }
+        good.insert(name.clone(), Value::Object(kept));
+        if !reads(&good) {
+            good.remove(&name);
+        }
+    }
+    let config = serde_json::from_value(Value::Object(good)).unwrap_or_default();
+    (config, lost)
 }
 
 impl ConfigStore {
-    /// Загрузить настройки. Нет файла — настройки по умолчанию; битый файл —
-    /// тоже по умолчанию, чтобы лаунчер всегда открывался.
+    /// Загрузить настройки. Нет файла — настройки по умолчанию. Испорченный
+    /// файл откладывается рядом, настройки берутся из запасной копии; нет и её —
+    /// по умолчанию, чтобы лаунчер всегда открывался.
     pub fn load(path: PathBuf) -> Self {
-        let raw: Option<serde_json::Value> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| json(&bytes, "настройки лаунчера").ok());
+        let mut notice = None;
+        let raw: Option<Value> = match read_file(&path) {
+            Ok(Stored::Missing) => None,
+            Ok(Stored::Fine(raw)) => Some(raw),
+            Ok(Stored::Backup(raw)) => {
+                notice =
+                    Some("Файл настроек был повреждён — лаунчер вернул прошлые настройки.".into());
+                Some(raw)
+            }
+            Err(e) => {
+                tracing::warn!("настройки не прочитались: {e}");
+                // Файл может быть и цел, но занят другой программой: запасная
+                // копия рядом с ним — те же настройки.
+                let spare = read_backup(&path, |b| serde_json::from_slice(b).ok());
+                notice = Some(if spare.is_some() {
+                    "Файл настроек не прочитался — лаунчер взял их запасную копию.".into()
+                } else {
+                    "Файл настроек не прочитался, лаунчер начал с обычных. Папку данных укажите прежнюю: сборки и миры в ней остались.".into()
+                });
+                spare.map(|(_, raw)| raw)
+            }
+        };
         // Настройки лаунчера, который стоял до мастера первого запуска: мастер
         // не показывается, обучение — только предлагается.
         let before_tutorial = raw.as_ref().is_some_and(|v| v.get("tutorial").is_none());
-        let mut config: Config = raw
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut config = Config::default();
+        let mut trimmed = false;
+        if let Some(raw) = raw {
+            let whole = serde_json::to_vec_pretty(&raw).unwrap_or_default();
+            let (read, lost) = tolerant(raw);
+            config = read;
+            trimmed = !lost.is_empty();
+            if trimmed {
+                // Дальше в файле останется только понятое — прежний будет рядом.
+                keep_broken(&path, &whole);
+                tracing::warn!("в настройках не прочиталось: {}", lost.join(", "));
+                notice.get_or_insert_with(|| {
+                    format!(
+                        "Часть настроек лаунчер не понял и вернул к обычным: {}. Остальные на месте.",
+                        lost.join(", ")
+                    )
+                });
+                // Мастер первого запуска уже пройден, раз папка данных выбрана.
+                if config.data_dir.is_some() && lost.iter().any(|l| l.starts_with("tutorial")) {
+                    config.tutorial.onboarded = true;
+                }
+            }
+        }
         let mut store = Self {
             path,
             config: Config::default(),
+            notice,
         };
         if before_tutorial && config.data_dir.is_some() {
             config.tutorial = Tutorial {
@@ -342,12 +451,21 @@ impl ConfigStore {
             let _ = store.save();
         } else {
             store.config = config;
+            if trimmed {
+                // Сразу: иначе то же сообщение вернулось бы при каждом запуске.
+                let _ = store.save();
+            }
         }
         store
     }
 
     pub fn get(&self) -> &Config {
         &self.config
+    }
+
+    /// Что случилось с файлом настроек при загрузке. Говорится один раз.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// Запомнить папку данных. Папка создаётся, если её нет.
@@ -426,6 +544,11 @@ impl ConfigStore {
         }
         if !(1..=365).contains(&st.trash_days) {
             return Err(Error::Other("срок корзины — от 1 до 365 дней".into()));
+        }
+        if st.unused_mods_days > 365 {
+            return Err(Error::Other(
+                "срок для ненужных модов — от 0 до 365 дней (0 — не удалять)".into(),
+            ));
         }
         self.config.storage = st;
         self.save()
@@ -544,13 +667,8 @@ impl ConfigStore {
     }
 
     fn save(&self) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).at(dir)?;
-        }
         let bytes = serde_json::to_vec_pretty(&self.config).expect("настройки сериализуются");
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).at(&tmp)?;
-        std::fs::rename(&tmp, &self.path).at(&self.path)
+        write_safe(&self.path, &bytes)
     }
 }
 
@@ -727,6 +845,99 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(&path, b"{not json").unwrap();
-        assert_eq!(ConfigStore::load(path).get(), &Config::default());
+        let mut store = ConfigStore::load(path);
+        assert_eq!(store.get(), &Config::default());
+        assert!(store.take_notice().is_some() && store.take_notice().is_none());
+        // Из испорченного файла ещё можно достать путь к папке данных.
+        let kept = dir.path().join("config.json.broken");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{not json");
+    }
+
+    /// Свет выключили во время записи: файл пустой или обрезан. Папка данных и
+    /// всё остальное возвращаются из запасной копии.
+    #[test]
+    fn torn_file_comes_back_from_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let data = dir.path().join("data");
+        let mut store = ConfigStore::load(path.clone());
+        assert!(store.take_notice().is_none(), "первый запуск — не поломка");
+        store.set_data_dir(data.clone()).unwrap();
+        store.finish_onboarding(false).unwrap();
+        let whole = std::fs::read(&path).unwrap();
+
+        for torn in [&b""[..], &whole[..whole.len() / 2]] {
+            std::fs::write(&path, torn).unwrap();
+            let mut store = ConfigStore::load(path.clone());
+            assert_eq!(store.get().data_dir.as_ref(), Some(&data));
+            assert!(store.get().tutorial.onboarded);
+            assert!(store.take_notice().is_some());
+            // Файл починен: в следующий раз говорить не о чем.
+            assert!(ConfigStore::load(path.clone()).take_notice().is_none());
+        }
+    }
+
+    /// Файл цел, но занят другой программой: настройки — из запасной копии, а
+    /// не с чистого листа.
+    #[cfg(windows)]
+    #[test]
+    fn busy_file_is_not_a_fresh_start() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let data = dir.path().join("data");
+        ConfigStore::load(path.clone())
+            .set_data_dir(data.clone())
+            .unwrap();
+        let whole = std::fs::read(&path).unwrap();
+        // Без общего доступа: прочитать файл не может никто другой.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut store = ConfigStore::load(path.clone());
+        assert_eq!(store.get().data_dir, Some(data));
+        assert!(store.take_notice().is_some());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), whole, "сам файл не тронут");
+    }
+
+    /// Значение от более новой версии не сбрасывает остальные настройки.
+    #[test]
+    fn unknown_values_do_not_reset_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            br#"{"data_dir":"D:\\Data","game":{"on_launch":"hide","memory_mb":4096,"jvm_args":"-Xss2M"},
+                "updates":{"channel":"nightly","auto_mods":true},"appearance":7,
+                "something_new":{"a":1},"tutorial":{"onboarded":true}}"#,
+        )
+        .unwrap();
+        let mut store = ConfigStore::load(path.clone());
+        let c = store.get();
+        assert_eq!(c.data_dir.as_deref(), Some(Path::new(r"D:\Data")));
+        assert_eq!(c.game.on_launch, OnLaunch::Close, "незнакомое — как обычно");
+        assert_eq!(c.game.memory_mb, Some(4096));
+        assert_eq!(c.game.jvm_args, "-Xss2M");
+        assert!(c.updates.auto_mods && c.tutorial.onboarded);
+        assert_eq!(c.appearance, Appearance::default());
+        let notice = store.take_notice().unwrap();
+        for lost in ["game.on_launch", "updates.channel", "appearance"] {
+            assert!(notice.contains(lost), "{notice}");
+        }
+        assert!(!notice.contains("memory_mb"), "{notice}");
+        // Незнакомый раздел — не ошибка, а прежний файл остаётся рядом.
+        assert!(!notice.contains("something_new"), "{notice}");
+        let kept = std::fs::read_to_string(dir.path().join("config.json.broken")).unwrap();
+        assert!(kept.contains("nightly"));
+        let mut again = ConfigStore::load(path.clone());
+        assert!(again.take_notice().is_none(), "говорим один раз");
+        assert_eq!(again.get(), store.get());
+
+        // Испорчен сам раздел обучения — мастер первого запуска не возвращается.
+        std::fs::write(&path, br#"{"data_dir":"D:\\Data","tutorial":7}"#).unwrap();
+        assert!(ConfigStore::load(path).get().tutorial.onboarded);
     }
 }

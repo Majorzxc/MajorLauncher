@@ -12,7 +12,7 @@
   let error = $state("");
 
   let storage = $state<StorageSettings | null>(null);
-  api.config().then((c) => (storage = c.storage ?? { auto_snapshots: true, keep_snapshots: 20, trash_days: 30 }));
+  api.config().then((c) => (storage = c.storage ?? { auto_snapshots: true, keep_snapshots: 20, trash_days: 30, unused_mods_days: 30 }));
 
   async function set<K extends keyof StorageSettings>(key: K, value: StorageSettings[K]) {
     if (!storage) return;
@@ -96,6 +96,40 @@
       />
     </label>
     <p class="muted small">Потом лаунчер удалит её вместе с мирами сам. Вернуть сборку раньше — «Сборки → Корзина».</p>
+  </div>
+
+  <div class="card block">
+    <h2>Библиотека модов</h2>
+    <label class="opt">
+      <input
+        type="checkbox"
+        checked={storage.unused_mods_days > 0}
+        onchange={(e) => set("unused_mods_days", e.currentTarget.checked ? 30 : 0)}
+      />
+      <span>
+        <b>Удалять моды, которые не нужны ни одной сборке</b>
+        <span class="muted small">
+          Старые версии после обновлений и моды удалённых сборок. Только моды из каталога — их можно скачать снова. Свои
+          файлы и моды сборок из архива и корзины не удаляются.
+        </span>
+      </span>
+    </label>
+    <label class="num" class:off={!storage.unused_mods_days}>
+      <span>Удалять, если мод не нужен дольше, дней</span>
+      <input
+        class="input"
+        type="number"
+        min="1"
+        max="365"
+        value={storage.unused_mods_days || 30}
+        disabled={!storage.unused_mods_days}
+        onchange={(e) => {
+          const n = number(e, 1, 365);
+          if (n) set("unused_mods_days", n);
+          else e.currentTarget.value = String(storage!.unused_mods_days || 30);
+        }}
+      />
+    </label>
   </div>
 {/if}
 

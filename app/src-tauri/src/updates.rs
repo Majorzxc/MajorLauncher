@@ -1,14 +1,15 @@
 //! Фоновые обновления (раздел 5.13 ТЗ): через 45 секунд после запуска и
 //! дальше раз в 6 часов лаунчер спрашивает Modrinth, что нового у модов и
 //! сборок из каталога. Ставит сам — только если игрок включил автообновление;
-//! перед этим снапшот, запущенную сборку не трогает.
+//! перед этим снапшот, запущенную сборку не трогает. Заодно убирает из
+//! библиотеки моды, которые давно не нужны ни одной сборке.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use majorlauncher_core::mrpack::{self, Origin, PackUpdate};
 use majorlauncher_core::updates::{self, BuildUpdates, UpdateSettings};
-use majorlauncher_core::{Config, Instance, mods};
+use majorlauncher_core::{Config, Instance, busy, modlib, mods};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -52,6 +53,7 @@ pub fn start_background(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio_sleep(Duration::from_secs(45)).await;
         loop {
+            tidy_library(&app).await;
             let settings = app
                 .state::<AppState>()
                 .config
@@ -71,13 +73,35 @@ pub fn start_background(app: AppHandle) {
     });
 }
 
-async fn tokio_sleep(d: Duration) {
-    majorlauncher_core::cancel::sleep(d).await;
+/// Убрать из библиотеки моды, которые давно не нужны ни одной сборке
+/// («Настройки → Папка данных»). Идёт другая работа — уберёт в следующий раз.
+async fn tidy_library(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let days = state.config.lock().unwrap().get().storage.unused_mods_days;
+    let Ok(data) = state.data() else { return };
+    let Ok(_hold) = busy::alone(&data, "проверяется библиотека модов")
+    else {
+        return;
+    };
+    let swept = crate::builds::blocking(move || modlib::sweep(&data, days).map_err(text)).await;
+    match swept {
+        Ok(s) if s.count > 0 => {
+            let _ = app.emit(
+                "updates-applied",
+                format!(
+                    "Из библиотеки убраны моды, не нужные ни одной сборке: {} ({} МБ)",
+                    s.count,
+                    s.bytes.div_ceil(1024 * 1024)
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("библиотека модов не убрана: {e}"),
+    }
 }
 
-/// Сборка сейчас запускается или идёт — её не трогаем.
-fn busy(app: &AppHandle, id: &str) -> bool {
-    app.state::<AppState>().build_busy(id)
+async fn tokio_sleep(d: Duration) {
+    majorlauncher_core::cancel::sleep(d).await;
 }
 
 /// Проверить все сборки; по настройкам — обновить.
@@ -91,7 +115,13 @@ pub async fn run(app: &AppHandle) {
         u.running = true;
     }
     let _ = app.emit("updates", view(&state.updates.lock().unwrap()));
-    let Ok(data) = state.data() else {
+    // Папку данных на время проверки не переносят: дальше лаунчер работал бы
+    // со старым местом.
+    let ready = state.data().and_then(|data| {
+        let hold = busy::shared(&data, "проверяются обновления").map_err(text)?;
+        Ok((data, hold))
+    });
+    let Ok((data, _running)) = ready else {
         state.updates.lock().unwrap().running = false;
         return;
     };
@@ -101,7 +131,11 @@ pub async fn run(app: &AppHandle) {
         let Ok(mut found) = updates::check_build(&state.http, &data, &id).await else {
             continue;
         };
-        if settings.auto_mods && found.mods > 0 && !busy(app, &id) {
+        // Запущенную сборку и ту, с которой уже что-то делается, не трогаем.
+        if settings.auto_mods
+            && found.mods > 0
+            && let Ok(_hold) = state.hold(&data, &id, "обновляются моды", "обновляйте моды")
+        {
             let task = crate::tasks::start(
                 app,
                 format!("Автообновление модов ({})", found.mods),
@@ -128,7 +162,7 @@ pub async fn run(app: &AppHandle) {
         }
         if settings.auto_packs
             && let Some(p) = found.pack.clone()
-            && !busy(app, &id)
+            && let Ok(_hold) = state.hold(&data, &id, "обновляется сборка", "обновите её")
         {
             let task = crate::tasks::start(
                 app,
@@ -244,9 +278,7 @@ pub async fn pack_update(
     version: String,
 ) -> CmdResult<Instance> {
     let data = state.data()?;
-    if busy(&app, &id) {
-        return Err("сборка запущена — обновите её после игры".into());
-    }
+    let _hold = state.hold(&data, &id, "обновляется сборка", "обновите её")?;
     let name = majorlauncher_core::Builds::new(data.clone())
         .get(&id)
         .map_err(text)?

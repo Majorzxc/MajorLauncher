@@ -15,15 +15,22 @@
     info: { id: string; version: string | null; issues: ModIssue[]; server?: string | null };
     onclose: () => void;
   } = $props();
+
+  // Не вышла сама проверка модов: запретить игру нечем, но игрок должен знать.
+  const unchecked = $derived(info.issues.every((i) => i.level !== "block"));
 </script>
 
-<Modal title="Игра не запустится" width={560} {onclose}>
-  <ul class="list">
+<Modal title={unchecked ? "Моды не проверены" : "Игра не запустится"} width={560} {onclose}>
+  <ul class="list" class:unchecked>
     {#each info.issues as i}
-      <li><Icon name="error" size={18} /><span>{i.text}</span></li>
+      <li><Icon name={i.level === "block" ? "error" : "warning"} size={18} /><span>{i.text}</span></li>
     {/each}
   </ul>
-  <p class="muted small">Исправить можно на вкладке «Моды» сборки — у каждой проблемы там есть кнопка.</p>
+  <p class="muted small">
+    {unchecked
+      ? "Играть можно, но лаунчер не скажет заранее о несовместимых и опасных модах."
+      : "Исправить можно на вкладке «Моды» сборки — у каждой проблемы там есть кнопка."}
+  </p>
   {#snippet footer()}
     <button
       class="btn btn-quiet"
@@ -59,6 +66,9 @@
     gap: var(--s2);
     align-items: flex-start;
     color: var(--danger);
+  }
+  .list.unchecked li {
+    color: var(--warning);
   }
   .list span {
     color: var(--text);

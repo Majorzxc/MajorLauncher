@@ -1,6 +1,7 @@
 <script lang="ts">
   // Моды сборки (разделы 5.4 и 5.6 ТЗ): что за мод (Modrinth или сведения
   // из jar), предупреждения с кнопками, обновления и закрепление версии.
+  import { untrack } from "svelte";
   import { play } from "../../lib/play.svelte";
   import RestartDialog from "../RestartDialog.svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -27,23 +28,39 @@
   let working = $state<string | null>(null);
   let removing = $state<ModInfo | null>(null);
 
+  // Ответы приходят не по порядку: проверка, начатая до переключения мода,
+  // вернула бы переключатель назад. Показываем только последний.
+  let turn = 0;
   // Сначала то, что уже известно (мгновенно), потом — свежее с Modrinth.
   async function load(online: boolean) {
+    const mine = ++turn;
+    // Прерываем проверку по сети — после быстрой повторим её.
+    const again = checking && !online;
+    checking = online || again;
     try {
-      if (online) checking = true;
-      report = await api.modsReport(id, online);
+      const fresh = await api.modsReport(id, online);
+      if (mine !== turn) return;
+      report = fresh;
       asked = online;
       error = "";
     } catch (e) {
+      if (mine !== turn) return;
       error = String(e);
-    } finally {
-      checking = false;
     }
+    checking = false;
+    if (again) await load(true);
   }
   $effect(() => {
     void id;
     report = null;
-    load(false).then(() => load(true));
+    query = "";
+    show = "all";
+    // Без слежения: load сама читает и меняет checking — эффект запускал бы
+    // себя без конца.
+    untrack(() => {
+      checking = false;
+      load(false).then(() => load(true));
+    });
   });
 
   // Советы 💡 игрок может скрыть («Настройки → Моды и каталог»).
@@ -58,6 +75,36 @@
     return m;
   });
   const updatable = $derived((report?.mods ?? []).filter((m) => m.enabled && m.update && !m.pinned));
+
+  // Поиск и отбор: в большой сборке модов сотни.
+  type Show = "all" | "problems" | "updates" | "off" | "own";
+  let query = $state("");
+  let show = $state<Show>("all");
+  const FILTERS: { id: Show; title: string; hint: string; test: (m: ModInfo) => boolean }[] = [
+    { id: "all", title: "Все", hint: "Все моды сборки", test: () => true },
+    {
+      id: "problems",
+      title: "С проблемами",
+      hint: "Есть ошибка или предупреждение",
+      test: (m) => ["block", "warn"].includes(perFile.get(m.file) ?? ""),
+    },
+    { id: "updates", title: "Есть обновление", hint: "На Modrinth вышла новая версия", test: (m) => m.enabled && !!m.update },
+    { id: "off", title: "Выключенные", hint: "Не загружаются в игру", test: (m) => !m.enabled },
+    { id: "own", title: "Свои", hint: "Файлы не из каталога Modrinth", test: (m) => !m.modrinth },
+  ];
+  const counts = $derived(Object.fromEntries(FILTERS.map((f) => [f.id, (report?.mods ?? []).filter(f.test).length])));
+  const shownMods = $derived.by(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const test = FILTERS.find((f) => f.id === show)!.test;
+    return (report?.mods ?? []).filter((m) => {
+      const text = `${m.name} ${m.file}`.toLowerCase();
+      return test(m) && words.every((w) => text.includes(w));
+    });
+  });
+  // Последний мод с проблемой исправили — не оставлять пустой список.
+  $effect(() => {
+    if (report && show !== "all" && counts[show] === 0) show = "all";
+  });
 
   // Советы «есть обновление» по одному на мод вытесняли сам список: от трёх —
   // одной строкой с «Обновить всё», у каждого мода в списке и так есть отметка.
@@ -202,8 +249,29 @@
 {:else if report && report.mods.length === 0}
   <p class="note">Модов нет. Найдите их в каталоге Modrinth или добавьте свои файлы .jar.</p>
 {:else if report}
+  <div class="find">
+    <label class="search">
+      <Icon name="search" size={16} />
+      <input type="search" bind:value={query} placeholder="Найти мод в сборке" spellcheck="false" aria-label="Найти мод в сборке" />
+    </label>
+    <div class="chips" role="radiogroup" aria-label="Какие моды показывать">
+      {#each FILTERS as f (f.id)}
+        {#if f.id === "all" || counts[f.id]}
+          <button class="chip" role="radio" aria-checked={show === f.id} class:on={show === f.id} title={f.hint} onclick={() => (show = f.id)}>
+            {f.title} <span class="n">{counts[f.id]}</span>
+          </button>
+        {/if}
+      {/each}
+    </div>
+  </div>
+  {#if shownMods.length === 0}
+    <p class="note">
+      Ничего не нашлось.
+      <button class="link more" onclick={() => ((query = ""), (show = "all"))}>Показать все моды</button>
+    </p>
+  {/if}
   <ul class="rows">
-    {#each report.mods as m (m.file)}
+    {#each shownMods as m (m.file)}
       {@const mark = perFile.get(m.file)}
       <li class:off={!m.enabled}>
         {#if m.modrinth?.icon_url}
@@ -282,6 +350,48 @@
 {/if}
 
 <style>
+  .find {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s3);
+    margin-bottom: var(--s3);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    flex: 1 1 240px;
+    max-width: 340px;
+    height: var(--h-md, 36px);
+    padding: 0 var(--s3);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--bg);
+    color: var(--text-muted);
+  }
+  .search:focus-within {
+    border-color: var(--accent);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: none;
+    color: var(--text);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+  }
+  .n {
+    opacity: 0.7;
+  }
+  .link.more {
+    text-decoration: underline;
+  }
   .running {
     display: flex;
     align-items: center;

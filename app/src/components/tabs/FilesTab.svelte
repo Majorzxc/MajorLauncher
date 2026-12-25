@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Моды, ресурспаки, шейдеры: файлы в папке сборки. Моды можно выключать,
-  // файлы — добавить с диска или из каталога Modrinth. У версий до 1.6 вместо
+  // Моды, ресурспаки, шейдеры: файлы в папке сборки. Их можно выключить,
+  // убрать из этой сборки, добавить с диска или из каталога Modrinth. У версий до 1.6 вместо
   // ресурспаков — текстурпаки (`legacy`), каталога для них нет.
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, type FileEntry, type Folder, type Loader } from "../../lib/api";
@@ -10,6 +10,7 @@
   import { inTauri } from "../../lib/tauri";
   import { attempt, toast } from "../../lib/toast.svelte";
   import Icon from "../Icon.svelte";
+  import Modal from "../Modal.svelte";
 
   let {
     id,
@@ -58,8 +59,24 @@
     load();
   }
 
+  const NOUN: Record<typeof folder, string> = { mods: "Мод", resourcepacks: "Ресурспак", shaderpacks: "Шейдер" };
+
   async function toggle(f: FileEntry) {
-    await attempt("Мод", () => api.setEnabled(id, folder, f.file, !f.enabled));
+    await attempt(NOUN[folder], () => api.setEnabled(id, folder, f.file, !f.enabled));
+    load();
+  }
+
+  let removing = $state<FileEntry | null>(null);
+  async function remove(f: FileEntry) {
+    removing = null;
+    const where = await attempt(NOUN[folder], () => api.removePack(id, folder, f.file));
+    if (where) {
+      toast(
+        where === "recycled"
+          ? `«${f.name}» убран в корзину Windows`
+          : `«${f.name}» убран из сборки. В библиотеке он остался — вернуть можно оттуда`,
+      );
+    }
     load();
   }
 </script>
@@ -105,9 +122,20 @@
         <span class="grow">{f.name}</span>
         <span class="muted small">{f.is_dir ? "папка" : size(f.size)}</span>
         <span class="muted small when">{date(f.modified)}</span>
-        {#if folder === "mods"}
-          <label class="switch" title={f.enabled ? "Выключить" : "Включить"}>
-            <input type="checkbox" checked={f.enabled} onchange={() => toggle(f)} aria-label="Мод {f.name} включён" />
+        {#if folder !== "mods"}
+          <button
+            class="btn btn-sm btn-quiet"
+            aria-label="Убрать {f.name} из сборки"
+            title="Убрать из этой сборки"
+            onclick={() => (removing = f)}><Icon name="trash" size={16} /></button
+          >
+        {/if}
+        <!-- Пак-папку игра видит под любым именем — выключить её нельзя. -->
+        {#if f.is_dir}
+          <span class="noswitch"></span>
+        {:else}
+          <label class="switch" title={f.enabled ? "Выключить: игра его не увидит" : "Включить"}>
+            <input type="checkbox" checked={f.enabled} onchange={() => toggle(f)} aria-label="{NOUN[folder]} {f.name} включён" />
             <span></span>
           </label>
         {/if}
@@ -116,7 +144,26 @@
   </ul>
 {/if}
 
+{#if removing}
+  {@const f = removing}
+  <Modal title="Убрать «{f.name}» из сборки?" width={480} onclose={() => (removing = null)}>
+    <p>
+      {f.is_dir
+        ? "Папка уйдёт в корзину Windows — оттуда её можно вернуть."
+        : "Из этой сборки файл уберётся, в остальных останется. Сам он будет лежать в библиотеке: «Моды → Библиотека»."}
+    </p>
+    {#snippet footer()}
+      <button class="btn btn-quiet" onclick={() => (removing = null)}>Отмена</button>
+      <button class="btn btn-primary" onclick={() => remove(f)}>Убрать</button>
+    {/snippet}
+  </Modal>
+{/if}
+
 <style>
+  .noswitch {
+    flex: none;
+    width: 36px;
+  }
   .off .grow {
     color: var(--text-muted);
     text-decoration: line-through;

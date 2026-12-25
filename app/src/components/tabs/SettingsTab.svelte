@@ -1,5 +1,6 @@
 <script lang="ts">
   // Настройки сборки: загрузчик модов, память и аргументы JVM поверх общих настроек.
+  import { onDestroy } from "svelte";
   import { api, type BuildSettings, type Config, type Entry, type Loader } from "../../lib/api";
   import { LOADERS, loaderLabel, loaderTitle } from "../../lib/loaders";
   import LoaderVersion from "../LoaderVersion.svelte";
@@ -32,9 +33,18 @@
   // «Свои аргументы JVM»: поле видно сразу, сохраняется, когда его покинули.
   let customJvm = $state(false);
   let jvmText = $state("");
+  // Только когда сохранённое и правда сменилось: список сборок обновляется в
+  // фоне, и недописанный текст пропадал бы.
+  let savedJvm: string | null | undefined = undefined;
   $effect(() => {
-    customJvm = current.jvm_args !== null;
-    jvmText = current.jvm_args ?? "";
+    if (current.jvm_args === savedJvm) return;
+    savedJvm = current.jvm_args;
+    customJvm = savedJvm !== null;
+    jvmText = savedJvm ?? "";
+  });
+  // Ушли со вкладки клавишами «назад» — поле не успело сказать, что изменилось.
+  onDestroy(() => {
+    if (customJvm) saveJvm();
   });
 
   // Загрузчик меняется отдельной кнопкой: это не мелкая настройка.

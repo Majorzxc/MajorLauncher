@@ -144,7 +144,10 @@ fn installed(data: &DataDir, id: &str) -> bool {
     let Ok(m) = serde_json::from_slice::<Marker>(&bytes) else {
         return false;
     };
-    data.version_json(id).exists() && m.files.iter().all(|f| data.root().join(f).exists())
+    // Описание должно и читаться: испорченное чинится новой установкой.
+    let described = std::fs::read(data.version_json(id))
+        .is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok());
+    described && m.files.iter().all(|f| data.root().join(f).exists())
 }
 
 fn write_marker(data: &DataDir, id: &str, files: &[PathBuf]) -> Result<()> {
@@ -194,11 +197,8 @@ fn save_version(data: &DataDir, id: &str, mut version: serde_json::Value) -> Res
         obj.remove("_comment_");
     }
     let path = data.version_json(id);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).at(dir)?;
-    }
     let bytes = serde_json::to_vec_pretty(&version).expect("описание версии сериализуется");
-    std::fs::write(&path, bytes).at(&path)
+    crate::paths::write_atomic(&path, &bytes)
 }
 
 /// Скачать список (версии загрузчика) и сохранить в кэш; без сети — взять
@@ -213,7 +213,7 @@ async fn cached_get(data: &DataDir, dl: &Downloader, url: &str, name: &str) -> R
             std::fs::write(&path, &bytes).at(&path)?;
             Ok(bytes)
         }
-        Err(e) if e.is_network() && path.exists() => {
+        Err(e) if e.is_down() && path.exists() => {
             tracing::warn!("нет связи, берём сохранённый список {name}: {e}");
             std::fs::read(&path).at(&path)
         }
@@ -242,6 +242,20 @@ fn game_at_least(game: &str, min: &[u64]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Описание загрузчика испорчено — он считается не поставленным и
+    /// ставится заново сам.
+    #[test]
+    fn broken_loader_description_is_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let id = version_id(Loader::Fabric, "1.21.1", "0.16.10");
+        save_version(&data, &id, serde_json::json!({ "inheritsFrom": "1.21.1" })).unwrap();
+        write_marker(&data, &id, &[]).unwrap();
+        assert!(installed(&data, &id));
+        std::fs::write(data.version_json(&id), b"").unwrap();
+        assert!(!installed(&data, &id));
+    }
 
     #[test]
     fn versions_compare_by_numbers() {

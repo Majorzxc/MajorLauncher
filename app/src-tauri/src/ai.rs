@@ -65,10 +65,12 @@ pub async fn ai_set_key(provider: Provider, key: String) -> CmdResult<()> {
 
 /// Модели сервиса — заодно проверка адреса и ключа (бесплатно).
 #[tauri::command]
-pub async fn ai_models(ai: AiSettings) -> CmdResult<ai::Models> {
+pub async fn ai_models(state: State<'_, AppState>, ai: AiSettings) -> CmdResult<ai::Models> {
     let provider = ai.provider;
     let key = blocking(move || Ok(key_of(provider))).await?;
-    ai::models(&ai, key.as_deref()).await.map_err(text)
+    ai::models(&state.http, &ai, key.as_deref())
+        .await
+        .map_err(text)
 }
 
 /// Сколько раз сегодня лаунчер спросил ИИ сам.
@@ -114,7 +116,7 @@ pub async fn ai_ask(
     };
     let provider = settings.provider;
     let key = blocking(move || Ok(key_of(provider))).await?;
-    let answer = ai::ask(&settings, key.as_deref(), &text)
+    let answer = ai::ask(&state.http, &settings, key.as_deref(), &text)
         .await
         .map_err(crate::text)?;
     if file.is_none() {
@@ -164,7 +166,7 @@ pub fn auto(
         let http = &app.state::<AppState>().http;
         let result = async {
             let text = ai::gather(http, &data, &build, None).await?;
-            ai::ask(&settings, key.as_deref(), &text).await
+            ai::ask(http, &settings, key.as_deref(), &text).await
         }
         .await;
         let event = match result {

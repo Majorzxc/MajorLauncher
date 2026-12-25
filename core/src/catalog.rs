@@ -487,23 +487,28 @@ pub async fn install(
             .map(|b| (b.id, b.title))
             .collect()
     };
-    let mut titles = Vec::new();
-    for (v, name, sha1) in placed {
-        let title = briefs
+    let title_of = |v: &Version| {
+        briefs
             .get(&v.project_id)
             .cloned()
-            .unwrap_or_else(|| v.name.clone());
-        lib.register(
-            folder,
-            &name,
-            Source {
+            .unwrap_or_else(|| v.name.clone())
+    };
+    let sources = placed
+        .iter()
+        .map(|(v, name, sha1)| {
+            let source = Source {
                 project_id: v.project_id.clone(),
                 version_id: v.id.clone(),
-                title: title.clone(),
+                title: title_of(v),
                 version_number: v.version_number.clone(),
-                sha1,
-            },
-        )?;
+                sha1: sha1.clone(),
+            };
+            (name.clone(), source)
+        })
+        .collect();
+    lib.register(folder, sources)?;
+    let mut titles = Vec::new();
+    for (v, name, _) in placed {
         if let Target::Build { id } = target {
             let game_dir = Builds::new(data.clone()).game_dir(id)?;
             // Старая версия этого же проекта уходит из сборки (в библиотеке остаётся).
@@ -517,7 +522,7 @@ pub async fn install(
                 lib.use_in(folder, &name, id)?;
             }
         }
-        titles.push(title);
+        titles.push(title_of(v));
     }
     Ok(titles)
 }
@@ -617,7 +622,8 @@ mod tests {
             version_number: "0.8".into(),
             sha1: String::new(),
         };
-        lib.register(Folder::Mods, "sodium.jar", source).unwrap();
+        lib.register(Folder::Mods, vec![("sodium.jar".into(), source)])
+            .unwrap();
         let target = Target::Build { id: b.id.clone() };
         assert!(
             installed(&data, &target).unwrap().is_empty(),

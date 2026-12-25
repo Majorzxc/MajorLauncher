@@ -12,6 +12,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::loaders::Loader;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModLoader {
@@ -33,6 +35,48 @@ pub struct JarMeta {
     /// узнаёт мод в стеке вызовов.
     #[serde(default)]
     pub packages: Vec<String>,
+    /// Описания мода для каждого загрузчика, если jar собран сразу под
+    /// несколько: у каждого свои зависимости. Пусто — описание одно.
+    #[serde(default)]
+    pub variants: Vec<(ModLoader, Vec<ModEntry>)>,
+}
+
+impl JarMeta {
+    /// Сведения глазами загрузчика сборки: Fabric читает только
+    /// `fabric.mod.json`, NeoForge — только свой `mods.toml`. Иначе мод под
+    /// Fabric и NeoForge сразу просил бы Fabric API в сборке NeoForge.
+    pub fn for_loader(mut self, build: Loader) -> Self {
+        let order: &[ModLoader] = match build {
+            Loader::Vanilla => &[],
+            Loader::Fabric => &[ModLoader::Fabric, ModLoader::Quilt],
+            Loader::Forge => &[ModLoader::Forge],
+            // До 1.20.5 NeoForge читал тот же файл, что и Forge.
+            Loader::NeoForge => &[ModLoader::NeoForge, ModLoader::Forge],
+        };
+        let own = order
+            .iter()
+            .find_map(|l| self.variants.iter().position(|(v, _)| v == l));
+        if let Some(i) = own {
+            self.mods = self.variants.swap_remove(i).1;
+        }
+        self.variants.clear();
+        self
+    }
+
+    /// Добавить описание для ещё одного загрузчика.
+    fn absorb(&mut self, part: JarMeta) {
+        for l in part.loaders {
+            self.loaders.push(l);
+            self.variants.push((l, part.mods.clone()));
+        }
+        for m in part.mods {
+            // Один и тот же мод описан для каждого загрузчика.
+            if !self.mods.iter().any(|x| x.id == m.id) {
+                self.mods.push(m);
+            }
+        }
+        self.provides.extend(part.provides);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,7 +135,10 @@ pub fn read(jar: &Path) -> JarMeta {
     read_zip(file, 0)
 }
 
-/// Пакеты классов: первые три уровня (`com.example.mod`), не больше 32.
+/// Сколько пакетов помнить у одного мода.
+const MAX_PACKAGES: usize = 64;
+
+/// Пакеты классов: первые три уровня (`com.example.mod`).
 fn packages<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     for name in zip.file_names() {
@@ -104,7 +151,7 @@ fn packages<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>) -> Vec<String> {
         }
         let depth = (parts.len() - 1).min(3);
         out.insert(parts[..depth].join("."));
-        if out.len() >= 32 {
+        if out.len() >= MAX_PACKAGES {
             break;
         }
     }
@@ -129,12 +176,17 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
     // Вложенные jar, которые объявил сам мод: путь может быть любым
     // (Forgix кладёт их в META-INF/forgix/multiversion/).
     let mut listed: Vec<String> = Vec::new();
+    let mut part = |read: &dyn Fn(&mut JarMeta)| {
+        let mut one = JarMeta::default();
+        read(&mut one);
+        meta.absorb(one);
+    };
     if let Some(bytes) = entry(&mut zip, "fabric.mod.json") {
-        fabric(&bytes, &mut meta);
+        part(&|m| fabric(&bytes, m));
         listed.extend(jar_list(&bytes, &["jars"]));
     }
     if let Some(bytes) = entry(&mut zip, "quilt.mod.json") {
-        quilt(&bytes, &mut meta);
+        part(&|m| quilt(&bytes, m));
         listed.extend(jar_list(&bytes, &["quilt_loader", "jars"]));
     }
     let manifest_version = entry(&mut zip, "META-INF/MANIFEST.MF").and_then(|m| {
@@ -144,29 +196,20 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
             .map(|v| v.trim().to_string())
     });
     if let Some(bytes) = entry(&mut zip, "META-INF/neoforge.mods.toml") {
-        toml_mods(
-            &bytes,
-            ModLoader::NeoForge,
-            manifest_version.as_deref(),
-            &mut meta,
-        );
+        part(&|m| toml_mods(&bytes, ModLoader::NeoForge, manifest_version.as_deref(), m));
     }
     if let Some(bytes) = entry(&mut zip, "META-INF/mods.toml") {
-        toml_mods(
-            &bytes,
-            ModLoader::Forge,
-            manifest_version.as_deref(),
-            &mut meta,
-        );
+        part(&|m| toml_mods(&bytes, ModLoader::Forge, manifest_version.as_deref(), m));
     }
     if meta.loaders.is_empty()
         && let Some(bytes) = entry(&mut zip, "mcmod.info")
     {
         mcmod(&bytes, &mut meta);
     }
-    if depth == 0 {
-        meta.packages = packages(&zip);
+    if meta.variants.len() < 2 {
+        meta.variants.clear();
     }
+    meta.packages = packages(&zip);
     // Вложенные jar — их моды считаются стоящими.
     if depth < 2 {
         let mut nested: Vec<String> = zip
@@ -188,6 +231,12 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
                 let inner = read_zip(std::io::Cursor::new(bytes), depth + 1);
                 meta.provides.extend(inner.mods.into_iter().map(|m| m.id));
                 meta.provides.extend(inner.provides);
+                // Весь код мода бывает во вложенном jar (Sodium для NeoForge).
+                for p in inner.packages {
+                    if meta.packages.len() < MAX_PACKAGES && !meta.packages.contains(&p) {
+                        meta.packages.push(p);
+                    }
+                }
             }
         }
     }
@@ -198,13 +247,13 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
 /// Пути вложенных jar из описания мода: `"jars": [{"file": "…"}]` у Fabric,
 /// `"quilt_loader": {"jars": ["…"]}` у Quilt.
 fn jar_list(bytes: &[u8], at: &[&str]) -> Vec<String> {
-    let Ok(mut v) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
         return Vec::new();
     };
-    for key in at {
-        v = v[*key].take();
-    }
-    v.as_array()
+    // Описание пишет автор мода: на месте объекта бывает что угодно.
+    at.iter()
+        .try_fold(&v, |v, key| v.get(key))
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|j| j.as_str().or_else(|| j["file"].as_str()))
@@ -295,14 +344,12 @@ fn quilt(bytes: &[u8], meta: &mut JarMeta) {
             }
         }
     }
-    if !meta.loaders.contains(&ModLoader::Fabric) {
-        meta.mods.push(ModEntry {
-            id: id.to_string(),
-            name: q["metadata"]["name"].as_str().unwrap_or(id).to_string(),
-            version: q["version"].as_str().unwrap_or_default().to_string(),
-            depends,
-        });
-    }
+    meta.mods.push(ModEntry {
+        id: id.to_string(),
+        name: q["metadata"]["name"].as_str().unwrap_or(id).to_string(),
+        version: q["version"].as_str().unwrap_or_default().to_string(),
+        depends,
+    });
     meta.loaders.push(ModLoader::Quilt);
 }
 
@@ -365,19 +412,16 @@ fn toml_mods(bytes: &[u8], loader: ModLoader, manifest: Option<&str>, meta: &mut
                 style: RangeStyle::Maven,
             });
         }
-        // Один и тот же мод бывает описан и для Forge, и для NeoForge.
-        if !meta.mods.iter().any(|x| x.id == id) {
-            meta.mods.push(ModEntry {
-                id: id.to_string(),
-                name: m
-                    .get("displayName")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or(id)
-                    .to_string(),
-                version,
-                depends,
-            });
-        }
+        meta.mods.push(ModEntry {
+            id: id.to_string(),
+            name: m
+                .get("displayName")
+                .and_then(|x| x.as_str())
+                .unwrap_or(id)
+                .to_string(),
+            version,
+            depends,
+        });
         added = true;
     }
     if added {
@@ -576,6 +620,93 @@ mod tests {
             "{:?}",
             meta.provides
         );
+    }
+
+    /// Один jar под несколько загрузчиков: у каждого своё описание.
+    #[test]
+    fn each_loader_reads_its_own_description() {
+        let toml = |dep: &str| {
+            format!(
+                "[[mods]]\nmodId=\"m\"\nversion=\"1\"\n[[dependencies.m]]\nmodId=\"{dep}\"\ntype=\"required\"\n"
+            )
+        };
+        let nested = jar(&[("com/inner/code/A.class", b"")]);
+        let read = |entries: &[(&str, &[u8])]| read_zip(std::io::Cursor::new(jar(entries)), 0);
+        let deps = |m: &JarMeta, l: Loader| -> Vec<String> {
+            let m = m.clone().for_loader(l);
+            assert_eq!(m.mods.len(), 1);
+            m.mods[0].depends.iter().map(|d| d.id.clone()).collect()
+        };
+        let (neo, forge) = (toml("neo-lib"), toml("forge-lib"));
+        let all = read(&[
+            (
+                "fabric.mod.json",
+                br#"{"id":"m","depends":{"fabric-api":"*"}}"#,
+            ),
+            ("META-INF/neoforge.mods.toml", neo.as_bytes()),
+            ("META-INF/mods.toml", forge.as_bytes()),
+            ("META-INF/jarjar/inner.jar", &nested),
+        ]);
+        assert_eq!(
+            all.loaders,
+            [ModLoader::Fabric, ModLoader::NeoForge, ModLoader::Forge]
+        );
+        assert_eq!(all.mods.len(), 1, "для списка модов — один мод");
+        assert_eq!(deps(&all, Loader::Fabric), ["fabric-api"]);
+        assert_eq!(deps(&all, Loader::NeoForge), ["neo-lib"]);
+        assert_eq!(deps(&all, Loader::Forge), ["forge-lib"]);
+        assert_eq!(
+            all.packages,
+            ["com.inner.code"],
+            "код вложенного jar — тоже код мода"
+        );
+
+        // До 1.20.5 у NeoForge был тот же файл, что у Forge.
+        let old = read(&[
+            (
+                "fabric.mod.json",
+                br#"{"id":"m","depends":{"fabric-api":"*"}}"#,
+            ),
+            ("META-INF/mods.toml", forge.as_bytes()),
+        ]);
+        assert_eq!(deps(&old, Loader::NeoForge), ["forge-lib"]);
+        // Описание одно — чужому загрузчику показываем его же.
+        let only = read(&[(
+            "fabric.mod.json",
+            br#"{"id":"m","depends":{"fabric-api":"*"}}"#,
+        )]);
+        assert!(only.variants.is_empty());
+        assert_eq!(deps(&only, Loader::NeoForge), ["fabric-api"]);
+    }
+
+    /// Описание не той формы — мод без сведений, а не падение лаунчера.
+    #[test]
+    fn odd_descriptions_are_not_a_crash() {
+        let odd: &[&[u8]] = &[
+            b"[]",
+            b"7",
+            b"\"x\"",
+            b"null",
+            br#"{"jars":7}"#,
+            br#"{"jars":[7,{"file":[]},"a.jar"]}"#,
+            br#"{"quilt_loader":"x"}"#,
+            br#"{"quilt_loader":[1]}"#,
+            br#"{"quilt_loader":{"id":"q","depends":["a",7,{"id":"b","versions":{}}],"jars":{}}}"#,
+            br#"{"id":"f","depends":[],"breaks":7,"provides":{}}"#,
+            br#"{"modList":7}"#,
+        ];
+        for name in ["fabric.mod.json", "quilt.mod.json", "mcmod.info"] {
+            for bytes in odd {
+                read_zip(std::io::Cursor::new(jar(&[(name, bytes)])), 0);
+            }
+        }
+        let list = jar_list(
+            br#"{"quilt_loader":{"jars":["a.jar"]}}"#,
+            &["quilt_loader", "jars"],
+        );
+        assert_eq!(list, ["a.jar"]);
+        let list = jar_list(br#"{"jars":[7,{"file":"b.jar"}]}"#, &["jars"]);
+        assert_eq!(list, ["b.jar"]);
     }
 
     #[test]

@@ -24,23 +24,12 @@ pub fn set_optimize(state: State<AppState>, optimize: OptimizeSettings) -> CmdRe
     Ok(config.get().clone())
 }
 
-/// Есть ли интернет: соединение с Modrinth за 3 секунды. Без него можно
-/// играть в скачанные сборки, а каталог, обновления и вход Ely.by недоступны.
+/// Есть ли интернет: отвечает ли Modrinth (через прокси из настроек). Без него
+/// можно играть в скачанные сборки, а каталог, обновления и вход Ely.by
+/// недоступны.
 #[tauri::command]
-pub async fn net_online() -> bool {
-    blocking(|| {
-        use std::net::{TcpStream, ToSocketAddrs};
-        let ok = ("api.modrinth.com", 443)
-            .to_socket_addrs()
-            .is_ok_and(|mut addrs| {
-                addrs.any(|a| {
-                    TcpStream::connect_timeout(&a, std::time::Duration::from_secs(3)).is_ok()
-                })
-            });
-        Ok(ok)
-    })
-    .await
-    .unwrap_or(true)
+pub async fn net_online(state: State<'_, AppState>) -> CmdResult<bool> {
+    Ok(state.http.online().await)
 }
 
 /// Настройки питания Windows (из предупреждения про «Экономию энергии»).
@@ -67,7 +56,7 @@ pub async fn optimize_build(
     id: String,
 ) -> CmdResult<Report> {
     let data = state.data()?;
-    state.ensure_idle(&id, "оптимизируйте её")?;
+    let _hold = state.hold(&data, &id, "идёт оптимизация", "оптимизируйте её")?;
     let (opts, game) = {
         let config = state.config.lock().unwrap();
         (config.get().optimize.clone(), config.get().game.clone())

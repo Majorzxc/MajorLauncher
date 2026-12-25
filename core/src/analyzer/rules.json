@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "rules": [
     {
       "id": "oom",
@@ -7,11 +7,58 @@
       "any": [
         "java.lang.OutOfMemoryError"
       ],
+      "any_level": true,
       "title": "Игре не хватило памяти",
       "text": "Java исчерпала выделенную память и остановилась. Дайте сборке больше памяти или нажмите «Оптимизировать» — лаунчер подберёт её по числу модов.",
       "actions": [
         "memory",
         "optimize"
+      ]
+    },
+    {
+      "id": "driver_crash",
+      "level": "critical",
+      "any": [
+        "# C "
+      ],
+      "regex": "^#\\s+C\\s+\\[(?P<dll>(?i:atio6axx|atidxx64|amdxc64|amdvlk64|nvoglv64|nvwgf2umx|nvgpucomp64|ig9icd64|ig75icd64|igxelpicd64|igxehpicd64|ig11icd64|ig12icd64|igc64)\\.dll)\\+",
+      "any_level": true,
+      "crash_only": true,
+      "exclusive": true,
+      "title": "Игра упала внутри драйвера видеокарты",
+      "text": "Сбой случился в файле драйвера {dll}. Обновите драйвер видеокарты; если не поможет — выключите шейдеры и моды отрисовки по одному.",
+      "actions": [
+        "driver"
+      ]
+    },
+    {
+      "id": "overlay_crash",
+      "level": "critical",
+      "any": [
+        "# C "
+      ],
+      "regex": "^#\\s+C\\s+\\[(?P<dll>(?i:RTSSHooks64|gameoverlayrenderer64|DiscordHook64|discord_hook64|medal-hook64|fraps64|OWExplorer|OWClient|owutils|nahimic\\w*|NahimicOSD|SS2OSD|SS3OSD|A-Volute\\w*|bdcam64|dxtory64)\\.dll)\\+",
+      "any_level": true,
+      "crash_only": true,
+      "exclusive": true,
+      "title": "Игру уронила программа поверх игры",
+      "text": "Сбой случился в файле {dll} — это не Minecraft, а программа, которая рисует поверх игры или меняет звук (оверлей, счётчик кадров, запись видео). Закройте её или выключите оверлей для игры.",
+      "actions": []
+    },
+    {
+      "id": "native_crash",
+      "level": "critical",
+      "any": [
+        "# C "
+      ],
+      "regex": "^#\\s+C\\s+\\[(?P<dll>[^\\]+]+)\\+",
+      "any_level": true,
+      "crash_only": true,
+      "weak": true,
+      "title": "Игра упала вне Java, в файле {dll}",
+      "text": "Сбой случился в системной библиотеке, поэтому мод по логу не назвать. Обновите драйвер видеокарты и закройте программы поверх игры. Если падать стало после нового мода — выключите его.",
+      "actions": [
+        "driver"
       ]
     },
     {
@@ -21,6 +68,7 @@
         "Could not execute entrypoint stage"
       ],
       "regex": "Could not execute entrypoint stage '[^']+' due to errors, provided by '(?P<mod>[^']+)'",
+      "weak": true,
       "title": "Мод «{mod}» упал при запуске игры",
       "text": "Ошибка в коде самого мода: он не смог запуститься с этой версией игры или с другими модами сборки. Обычно помогает обновить мод; если обновления нет — выключить его.",
       "actions": [
@@ -59,6 +107,36 @@
       ]
     },
     {
+      "id": "fabric_minecraft",
+      "level": "critical",
+      "any": [
+        "(minecraft), but only the wrong version is present"
+      ],
+      "regex": "Mod '(?P<name>[^']+)' \\((?P<mod>[^)]+)\\) \\S+ requires (?P<want>.+?) of (?:mod )?'[^']+' \\(minecraft\\), but only the wrong version is present: (?P<have>[^!]+)",
+      "exclusive": true,
+      "title": "Мод «{name}» не для этой версии игры",
+      "text": "Ему нужен другой Minecraft: {want}, а в сборке {have}. Найдите версию мода под {have} или выключите его.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "fabric_loader",
+      "level": "critical",
+      "any": [
+        "(fabricloader), but only the wrong version is present"
+      ],
+      "regex": "Mod '(?P<name>[^']+)' \\((?P<mod>[^)]+)\\) \\S+ requires (?P<want>.+?) of (?:mod )?'[^']+' \\(fabricloader\\), but only the wrong version is present: (?P<have>[^!]+)",
+      "exclusive": true,
+      "title": "Моду «{name}» нужна другая версия Fabric",
+      "text": "Ему нужна {want}, а в сборке {have}. Смените версию загрузчика в настройках сборки или найдите другую версию мода.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
       "id": "fabric_wrong_version",
       "level": "critical",
       "any": [
@@ -84,6 +162,51 @@
       "actions": [
         "disable_mod",
         "disable_dep"
+      ]
+    },
+    {
+      "id": "forge_minecraft",
+      "level": "critical",
+      "any": [
+        "Mod ID: 'minecraft', Requested by"
+      ],
+      "regex": "Mod ID: 'minecraft', Requested by: '(?P<mod>[^']+)', Expected range: '(?P<want>[^']*)', Actual version: '(?P<have>[^']*)'",
+      "exclusive": true,
+      "title": "Мод «{mod}» не для этой версии игры",
+      "text": "Ему нужен Minecraft {want}, а в сборке {have}. Найдите версию мода под {have} или выключите его.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "forge_other_loader",
+      "level": "critical",
+      "any": [
+        "Actual version: '[MISSING]'"
+      ],
+      "regex": "Mod ID: '(?P<dep>forge|neoforge|fabricloader|fabric)', Requested by: '(?P<mod>[^']+)', Expected range: '[^']*', Actual version: '\\[MISSING\\]'",
+      "exclusive": true,
+      "title": "Мод «{mod}» для другого загрузчика",
+      "text": "Он собран под {dep}, а в сборке загрузчик другой. Найдите версию мода под загрузчик этой сборки или выключите его.",
+      "actions": [
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "forge_loader",
+      "level": "critical",
+      "any": [
+        "Mod ID: 'neoforge', Requested by",
+        "Mod ID: 'forge', Requested by"
+      ],
+      "regex": "Mod ID: '(?:neo)?forge', Requested by: '(?P<mod>[^']+)', Expected range: '(?P<want>[^']*)', Actual version: '(?P<have>[^']*)'",
+      "exclusive": true,
+      "title": "Моду «{mod}» нужна другая версия загрузчика",
+      "text": "Ему нужна версия {want}, а в сборке {have}. Смените версию загрузчика в настройках сборки или найдите другую версию мода.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
       ]
     },
     {
@@ -116,13 +239,38 @@
       ]
     },
     {
+      "id": "forge_incompatible",
+      "level": "critical",
+      "any": [
+        "' is incompatible with '"
+      ],
+      "regex": "Mod '(?P<mod>[\\w.-]+)' is incompatible with '(?P<depid>[\\w.-]+)'",
+      "title": "«{mod}» несовместим с «{depid}»",
+      "text": "Автор мода заявил, что вместе они не работают. Оставьте один из двух.",
+      "actions": [
+        "disable_mod",
+        "disable_dep"
+      ]
+    },
+    {
+      "id": "forge_duplicate",
+      "level": "critical",
+      "any": [
+        "' from mod files: "
+      ],
+      "regex": "Mod ID: '(?P<mod>[^']+)' from mod files: (?P<files>.+)",
+      "title": "Мод «{mod}» стоит дважды",
+      "text": "В сборке лежат два его файла: {files}. Оставьте один, лучше более новый.",
+      "actions": []
+    },
+    {
       "id": "mixin_apply",
       "level": "critical",
       "any": [
         "Mixin apply for mod",
         "Mixin apply failed"
       ],
-      "regex": "Mixin apply (?:for mod (?P<mod>[\\w.-]+) )?failed",
+      "regex": "(?:ERROR|FATAL)\\].*Mixin apply (?:for mod (?P<mod>[\\w.-]+) )?failed",
       "title": "Мод «{mod}» не смог встроиться в игру",
       "text": "Мод правит код игры (mixin), а нужное место изменилось — мод для другой версии игры или конфликтует с другим модом. Обновите или выключите его.",
       "actions": [
@@ -137,7 +285,8 @@
         "Critical injection failure",
         "InjectionError"
       ],
-      "regex": "(?:Critical injection failure|InjectionError).*?from mod (?P<mod>[\\w.-]+)",
+      "regex": "^(?:Caused by: |.*(?:ERROR|FATAL)\\]).*?(?:Critical injection failure|InjectionError).*?from mod (?P<mod>[\\w.-]+)",
+      "legacy": true,
       "title": "Мод «{mod}» не смог встроиться в игру",
       "text": "Мод правит код игры (mixin), а нужное место изменилось — мод для другой версии игры или конфликтует с другим модом. Обновите или выключите его.",
       "actions": [
@@ -152,6 +301,8 @@
         "UnsupportedClassVersionError"
       ],
       "regex": "UnsupportedClassVersionError: (?P<class>\\S+) has been compiled by a more recent version of the Java Runtime \\(class file version (?P<need>\\d+)",
+      "crash_only": true,
+      "legacy": true,
       "title": "Мод требует более новую Java",
       "text": "Часть кода собрана под Java новее той, на которой идёт эта версия игры. Скорее всего, мод не для этой версии игры — найдите подходящую версию мода или выключите его.",
       "actions": [
@@ -170,30 +321,12 @@
         "Failed to create the GLFW window",
         "OpenGL 3.2 is required"
       ],
+      "crash_only": true,
       "title": "Видеокарта не запустила игру",
       "text": "Драйвер видеокарты не дал игре нужный OpenGL. Обновите драйвер видеокарты; на ноутбуке — «Оптимизировать» переведёт игру на отдельную видеокарту.",
       "actions": [
         "driver",
         "optimize"
-      ]
-    },
-    {
-      "id": "driver_crash",
-      "level": "critical",
-      "any": [
-        "atio6axx.dll",
-        "nvoglv64.dll",
-        "ig9icd64.dll",
-        "ig75icd64.dll",
-        "igxelpicd64.dll",
-        "ig11icd64.dll",
-        "ig12icd64.dll"
-      ],
-      "crash_only": true,
-      "title": "Игра упала внутри драйвера видеокарты",
-      "text": "Ошибка в драйвере, а не в игре. Обновите драйвер видеокарты; если не поможет — выключите шейдеры или моды отрисовки по одному.",
-      "actions": [
-        "driver"
       ]
     },
     {
@@ -204,6 +337,7 @@
         "Недостаточно места на диске",
         "There is not enough space on the disk"
       ],
+      "any_level": true,
       "title": "На диске закончилось место",
       "text": "Игре некуда сохранить мир и настройки. Освободите место на диске с папкой данных — иначе мир может сохраниться не полностью.",
       "actions": []
@@ -217,26 +351,11 @@
         "Couldn't load level data"
       ],
       "regex": "(?:Exception reading \\S*level\\.dat|Failed to load level|Couldn't load level data|Failed to read level\\.dat)",
+      "late": true,
       "title": "Мир не читается",
       "text": "Файл мира повреждён или из более новой версии игры. Не открывайте мир снова, пока не сделаете копию: в папке «backups» сборки могут быть копии, которые лаунчер делал перед запуском старых версий.",
       "actions": [
         "open_backups"
-      ]
-    },
-    {
-      "id": "class_missing",
-      "level": "critical",
-      "any": [
-        "NoClassDefFoundError",
-        "ClassNotFoundException"
-      ],
-      "regex": "(?:NoClassDefFoundError|ClassNotFoundException): (?P<class>[\\w/.$]+)",
-      "crash_only": true,
-      "title": "Моду не хватает кода другого мода",
-      "text": "Мод обращается к классу {class}, которого нет: скорее всего, не хватает другого мода (зависимости) или он не той версии. Обновите мод или выключите его.",
-      "actions": [
-        "update_mod",
-        "disable_mod"
       ]
     },
     {
@@ -246,6 +365,8 @@
         "Can't keep up!"
       ],
       "regex": "Running (?P<ms>\\d+)ms or (?P<ticks>\\d+) ticks behind",
+      "max_by": "ms",
+      "min_count": 3,
       "title": "Мир не успевал обсчитываться",
       "text": "Логика мира (мобы, механизмы, рост растений) отставала до {ms} мс. Чаще всего из-за тяжёлых модов генерации или механизмов, нехватки памяти или слабого процессора. «Оптимизировать» поставит Lithium и подберёт память.",
       "actions": [
@@ -256,23 +377,11 @@
       "id": "pack_broken",
       "level": "warning",
       "any": [
-        "pack metadata"
+        "Couldn't load file/"
       ],
-      "regex": "Couldn't load (?:file/)?(?P<pack>.+?)(?:\\.zip)? pack metadata",
-      "skip_if_mod": "pack",
+      "regex": "Couldn't load file/(?P<pack>.+?)(?:\\.zip)? pack metadata",
       "title": "Ресурспак «{pack}» не загрузился",
       "text": "Файл пака повреждён или собран для другой версии игры. Он просто не применится — уберите его или найдите версию под эту игру.",
-      "actions": []
-    },
-    {
-      "id": "mixin_target_missing",
-      "level": "warning",
-      "any": [
-        "@Mixin target"
-      ],
-      "regex": "@Mixin target (?P<target>\\S+) was not found .*? from mod (?P<mod>[\\w.-]+)",
-      "title": "Мод «{mod}» работает не полностью",
-      "text": "Мод рассчитан на другую версию другого мода или игры — часть его функций для совместимости не включилась. Обычно игре не мешает.",
       "actions": []
     },
     {
@@ -286,6 +395,272 @@
       "title": "Звук не запустился",
       "text": "Игра не смогла открыть звуковое устройство. Проверьте, что наушники или колонки подключены и выбраны в Windows, и перезапустите игру.",
       "actions": []
+    }
+  ],
+  "causes": [
+    {
+      "id": "mixin_failed",
+      "level": "critical",
+      "any": [
+        "MixinApplyError",
+        "MixinPrepareError",
+        "MixinPreProcessorException",
+        "InjectionError",
+        "InvalidInjectionException",
+        "InvalidMixinException",
+        "InvalidAccessorException",
+        "InvalidInterfaceMixinException"
+      ],
+      "regex": "from mod (?P<mod>[\\w.-]+)",
+      "title": "Мод «{mod}» не смог встроиться в игру",
+      "text": "Мод правит код игры или другого мода (mixin), а нужное место изменилось: он для другой версии или конфликтует с соседом. Обновите или выключите его.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "mixin_failed",
+      "level": "critical",
+      "any": [
+        "MixinApplyError",
+        "MixinPrepareError",
+        "MixinPreProcessorException",
+        "InjectionError",
+        "InvalidInjectionException",
+        "InvalidMixinException",
+        "InvalidAccessorException",
+        "InvalidInterfaceMixinException"
+      ],
+      "regex": "(?P<config>[\\w.-]+)\\.json",
+      "title": "Мод «{mod}» не смог встроиться в игру",
+      "text": "Мод правит код игры или другого мода (mixin), а нужное место изменилось: он для другой версии или конфликтует с соседом. Обновите или выключите его.",
+      "plain_title": "Один из модов не смог встроиться в игру",
+      "plain_text": "Мод правит код игры (mixin), а нужное место изменилось. Чей он, видно по имени файла {config}.json — обновите или выключите этот мод.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "config_broken",
+      "level": "critical",
+      "any": [
+        "Failed loading config file"
+      ],
+      "regex": "Failed loading config file (?P<file>\\S+)(?: of type \\S+)?(?: for modid (?P<mod>[\\w.-]+))?",
+      "title": "Файл настроек мода «{mod}» повреждён",
+      "text": "Файл {file} не читается — так бывает, если компьютер выключился во время игры. Удалите его из папки «config» сборки: мод создаст новый с обычными настройками.",
+      "plain_title": "Файл настроек {file} повреждён",
+      "actions": []
+    },
+    {
+      "id": "java_version",
+      "level": "critical",
+      "any": [
+        "UnsupportedClassVersionError"
+      ],
+      "regex": "UnsupportedClassVersionError: (?P<culprit>\\S+) has been compiled by a more recent version of the Java Runtime \\(class file version (?P<classver>\\d+)",
+      "title": "Моду «{mod}» нужна Java {java}",
+      "text": "Он собран под Java новее той, на которой идёт эта версия игры. Скорее всего, мод не для этой версии игры — найдите подходящую версию мода или выключите его.",
+      "plain_title": "Одному из модов нужна Java {java}",
+      "plain_text": "Часть кода собрана под Java новее той, на которой идёт эта версия игры. Скорее всего, мод не для этой версии игры.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "stack_overflow",
+      "level": "critical",
+      "any": [
+        "java.lang.StackOverflowError"
+      ],
+      "title": "Мод «{mod}» зациклился",
+      "text": "Его код без конца вызывал сам себя, и игра упала. Это ошибка мода или его ссора с соседом: обновите его, а если обновления нет — выключите.",
+      "plain_title": "Игра зациклилась и упала",
+      "plain_text": "Код без конца вызывал сам себя. Обычно это ссора двух модов, которые меняют одно и то же.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "kotlin_missing",
+      "level": "critical",
+      "any": [
+        "NoClassDefFoundError: kotlin",
+        "ClassNotFoundException: kotlin"
+      ],
+      "title": "Моду «{mod}» нужен Kotlin",
+      "text": "Не хватает мода-библиотеки: на Fabric это Fabric Language Kotlin, на Forge и NeoForge — Kotlin for Forge. Скачайте её из каталога.",
+      "plain_title": "Одному из модов нужен Kotlin",
+      "actions": [
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "class_other_mod",
+      "level": "critical",
+      "any": [
+        "NoClassDefFoundError: ",
+        "ClassNotFoundException: "
+      ],
+      "regex": "(?:NoClassDefFoundError|ClassNotFoundException): (?P<class>[\\w$-]+(?:[./][\\w$-]+)+)",
+      "about": "mod",
+      "title": "«{mod}» не подходит к версии «{other}»",
+      "text": "«{mod}» ищет в «{other}» код, которого в этой версии нет. Обновите оба мода; если обновлений нет — выключите «{mod}».",
+      "plain_title": "Один из модов не подходит к версии «{other}»",
+      "plain_text": "Мод ищет в «{other}» код, которого в этой версии нет. Обновите «{other}» и моды, которые с ним работают.",
+      "actions": [
+        "update_mod",
+        "update_other",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "class_other_game",
+      "level": "critical",
+      "any": [
+        "NoClassDefFoundError: ",
+        "ClassNotFoundException: "
+      ],
+      "regex": "(?:NoClassDefFoundError|ClassNotFoundException): (?P<class>[\\w$-]+(?:[./][\\w$-]+)+)",
+      "about": "game",
+      "title": "Мод «{mod}» не для этой версии игры",
+      "text": "Он обращается к коду игры или загрузчика, которого здесь нет ({class}). Найдите версию мода под эту игру или выключите его.",
+      "plain_title": "Один из модов не для этой версии игры",
+      "plain_text": "Мод обращается к коду игры или загрузчика, которого здесь нет ({class}).",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "class_missing",
+      "level": "critical",
+      "any": [
+        "NoClassDefFoundError: ",
+        "ClassNotFoundException: "
+      ],
+      "regex": "(?:NoClassDefFoundError|ClassNotFoundException): (?P<class>[\\w$-]+(?:[./][\\w$-]+)+)",
+      "about": "missing",
+      "title": "Моду «{mod}» не хватает другого мода",
+      "text": "Он обращается к коду {class}, которого нет ни в одном моде сборки: не хватает зависимости или она не той версии. Проверьте на странице мода, что ему нужно, обновите или выключите его.",
+      "plain_title": "Одному из модов не хватает другого мода",
+      "plain_text": "Мод обращается к коду {class}, которого нет ни в одном моде сборки: не хватает зависимости или она не той версии.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "link_other_mod",
+      "level": "critical",
+      "any": [
+        "java.lang.AbstractMethodError",
+        "java.lang.IllegalAccessError"
+      ],
+      "regex": "[Cc]lass (?P<culprit>[\\w$.]+) (?P<detail>.*)",
+      "about": "mod",
+      "title": "«{mod}» не подходит к версии «{other}»",
+      "text": "«{mod}» рассчитан на другую версию «{other}». Обновите оба мода; если обновлений нет — выключите «{mod}».",
+      "plain_title": "Один из модов не подходит к версии «{other}»",
+      "actions": [
+        "update_mod",
+        "update_other",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "link_other_game",
+      "level": "critical",
+      "any": [
+        "java.lang.AbstractMethodError",
+        "java.lang.IllegalAccessError"
+      ],
+      "regex": "[Cc]lass (?P<culprit>[\\w$.]+) (?P<detail>.*)",
+      "about": "game",
+      "title": "Мод «{mod}» не для этой версии игры",
+      "text": "Он рассчитан на другую версию Minecraft: нужного ему кода игры здесь нет или он изменился. Найдите версию мода под эту игру или выключите его.",
+      "plain_title": "Один из модов не для этой версии игры",
+      "plain_text": "Мод рассчитан на другую версию Minecraft: нужного ему кода игры здесь нет или он изменился.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "link_other_mod",
+      "level": "critical",
+      "any": [
+        "java.lang.NoSuchMethodError",
+        "java.lang.NoSuchFieldError",
+        "java.lang.IncompatibleClassChangeError"
+      ],
+      "regex": "Error: (?P<detail>.*)",
+      "about": "mod",
+      "title": "«{mod}» не подходит к версии «{other}»",
+      "text": "«{mod}» рассчитан на другую версию «{other}». Обновите оба мода; если обновлений нет — выключите «{mod}».",
+      "plain_title": "Один из модов не подходит к версии «{other}»",
+      "actions": [
+        "update_mod",
+        "update_other",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "link_other_game",
+      "level": "critical",
+      "any": [
+        "java.lang.NoSuchMethodError",
+        "java.lang.NoSuchFieldError",
+        "java.lang.IncompatibleClassChangeError"
+      ],
+      "regex": "Error: (?P<detail>.*)",
+      "about": "game",
+      "title": "Мод «{mod}» не для этой версии игры",
+      "text": "Он рассчитан на другую версию Minecraft: нужного ему кода игры здесь нет или он изменился. Найдите версию мода под эту игру или выключите его.",
+      "plain_title": "Один из модов не для этой версии игры",
+      "plain_text": "Мод рассчитан на другую версию Minecraft: нужного ему кода игры здесь нет или он изменился.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "class_cast",
+      "level": "critical",
+      "any": [
+        "java.lang.ClassCastException"
+      ],
+      "regex": "(?:class )?(?P<class>[\\w$.]+) cannot be cast to (?:class )?(?P<class2>[\\w$.]+)",
+      "about": "mod",
+      "title": "«{mod}» и «{other}» не поладили",
+      "text": "«{mod}» получил от «{other}» не то, на что рассчитан: версии модов не подходят друг к другу. Обновите оба; если обновлений нет — выключите «{mod}».",
+      "plain_title": "Моды сборки не поладили друг с другом",
+      "plain_text": "Один из модов получил от «{other}» не то, на что рассчитан: версии модов не подходят друг к другу.",
+      "actions": [
+        "update_mod",
+        "update_other",
+        "disable_mod"
+      ]
+    },
+    {
+      "id": "loading_failed",
+      "level": "critical",
+      "any": [
+        "has failed to load correctly",
+        "encountered an error"
+      ],
+      "regex": "(?m)^(?:- )?(?P<name>[^\\n(]+?) \\((?P<mod>[\\w.-]+)\\) (?:has failed to load correctly|encountered an error)",
+      "weak": true,
+      "title": "Мод «{name}» упал при запуске игры",
+      "text": "Загрузчик не смог запустить этот мод: он не подходит к версии игры или к другим модам сборки. Обновите его; если обновления нет — выключите.",
+      "actions": [
+        "update_mod",
+        "disable_mod"
+      ]
     }
   ]
 }

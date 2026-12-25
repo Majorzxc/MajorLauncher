@@ -334,6 +334,8 @@ pub async fn run(
         },
         old.group.as_deref(),
     )?;
+    // Сборка уже видна в списке, но играть в неё и менять её рано.
+    let _hold = crate::busy::build(data, &new.id, "сборка ещё собирается").ok();
     let new_dir = data.instance(&new.id);
 
     let result = async {
@@ -439,6 +441,8 @@ const SKIP: &[&str] = &[
     "downloads",
     ".majorlauncher.json",
     ".majorlauncher.json.tmp",
+    ".majorlauncher.json.bak",
+    ".majorlauncher.json.broken",
     // Новая сборка уже не та версия пакета из каталога.
     ".majorlauncher-pack.json",
 ];

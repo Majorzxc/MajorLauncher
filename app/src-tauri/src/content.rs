@@ -7,6 +7,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use majorlauncher_core::Builds;
 use majorlauncher_core::content::{self, FileEntry, Folder, LogFile, LogText, World};
+use majorlauncher_core::error::Error;
+use majorlauncher_core::library::{Library, TakenOut};
 use majorlauncher_core::playtime::{Filter, Stats, Summary, resolve_worlds, summarize};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -56,11 +58,16 @@ pub async fn build_add_files(
     folder: Folder,
     paths: Vec<String>,
 ) -> CmdResult<Vec<String>> {
-    if folder == Folder::Mods {
-        state.ensure_idle(&id, "добавляйте моды")?;
-    }
-    let (dir, folder) = place(&state, &id, folder)?;
     let data = state.data()?;
+    let _hold = match folder {
+        Folder::Mods => Some(
+            state
+                .hold_soon(&data, &id, "добавляются моды", "добавляйте моды")
+                .await?,
+        ),
+        _ => None,
+    };
+    let (dir, folder) = place(&state, &id, folder)?;
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
     blocking(move || {
         if folder == Folder::Mods {
@@ -79,11 +86,44 @@ pub fn build_set_enabled(
     file: String,
     enabled: bool,
 ) -> CmdResult<String> {
-    if folder == Folder::Mods {
-        state.ensure_idle(&id, "включайте и выключайте моды")?;
-    }
+    let _hold = match folder {
+        Folder::Mods => Some(state.hold(
+            &state.data()?,
+            &id,
+            "меняются моды",
+            "включайте и выключайте моды",
+        )?),
+        _ => None,
+    };
     let (dir, folder) = place(&state, &id, folder)?;
     content::set_enabled(&dir, folder, &file, enabled).map_err(text)
+}
+
+/// Убрать ресурспак или шейдер из этой сборки: в других он остаётся.
+#[tauri::command]
+pub async fn build_remove_pack(
+    state: State<'_, AppState>,
+    id: String,
+    folder: Folder,
+    file: String,
+) -> CmdResult<TakenOut> {
+    if folder == Folder::Mods || folder == Folder::Screenshots {
+        return Err("так убираются только ресурспаки и шейдеры".into());
+    }
+    let data = state.data()?;
+    let (dir, folder) = place(&state, &id, folder)?;
+    blocking(move || {
+        Library::new(&data)
+            .take_out(folder, &file, &id, &dir)
+            .map_err(|e| match e {
+                // Открытый в игре архив Windows удалить не даёт.
+                Error::Io { ref source, .. } if source.raw_os_error() == Some(32) => {
+                    "файл занят: закройте игру и попробуйте снова".into()
+                }
+                e => text(e),
+            })
+    })
+    .await
 }
 
 #[tauri::command]

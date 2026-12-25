@@ -68,7 +68,7 @@
         {/if}
       </div>
       {#if open[n]}
-        <pre>{#each f.lines as l (l)}<mark>{l}</mark>{"\n"}{/each}</pre>
+        <pre>{#each f.lines as l, i (i)}<mark>{l}</mark>{"\n"}{/each}</pre>
       {/if}
     </li>
   {/each}

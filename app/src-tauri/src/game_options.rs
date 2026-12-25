@@ -9,7 +9,7 @@ use majorlauncher_core::content::{self, Folder};
 use majorlauncher_core::game::{self, RiskyWorld};
 use majorlauncher_core::library::{Item, Library};
 use majorlauncher_core::options::{self, Group, Profile, SETTINGS, Setting};
-use majorlauncher_core::{Builds, DataDir, install};
+use majorlauncher_core::{Builds, DataDir, busy, install};
 use serde::Serialize;
 use tauri::State;
 
@@ -162,9 +162,17 @@ pub async fn build_copy_world(
     folder: String,
     to: String,
 ) -> CmdResult<String> {
-    let builds = Builds::new(state.data()?);
+    let data = state.data()?;
+    let builds = Builds::new(data.clone());
     let from = builds.game_dir(&id).map_err(text)?;
     let target = builds.game_dir(&to).map_err(text)?;
+    // Игра пишет мир — копия вышла бы неполной.
+    let _from = state.hold(&data, &id, "копируется мир", "копируйте мир")?;
+    let _to = if to == id {
+        None
+    } else {
+        Some(state.hold(&data, &to, "копируется мир", "копируйте в неё мир")?)
+    };
     blocking(move || content::copy_world(&from, &folder, &target).map_err(text)).await
 }
 
@@ -176,9 +184,10 @@ pub async fn build_backup_world(
     id: String,
     folder: String,
 ) -> CmdResult<String> {
+    let data = state.data()?;
     // Игра пишет мир — копия вышла бы неполной.
-    state.ensure_idle(&id, "делайте бэкап мира")?;
-    let dir = Builds::new(state.data()?).game_dir(&id).map_err(text)?;
+    let _hold = state.hold(&data, &id, "делается копия мира", "делайте бэкап мира")?;
+    let dir = Builds::new(data).game_dir(&id).map_err(text)?;
     blocking(move || content::backup_world(&dir, &folder).map_err(text)).await
 }
 
@@ -199,6 +208,9 @@ pub async fn library_mods_add(
     build: String,
 ) -> CmdResult<usize> {
     let data = state.data()?;
+    let _hold = state
+        .hold_soon(&data, &build, "добавляются моды", "добавляйте моды")
+        .await?;
     blocking(move || {
         crate::snapshots::before(&data, &build, "перед добавлением модов из библиотеки")?;
         majorlauncher_core::modlib::add_to_build(&data, &keys, &build).map_err(text)
@@ -213,6 +225,9 @@ pub async fn library_mods_remove_unused(
     keys: Option<Vec<String>>,
 ) -> CmdResult<u64> {
     let data = state.data()?;
+    // Мод, который сейчас ставится, уже в библиотеке, но ещё ни в одной
+    // сборке — его приняли бы за ненужный.
+    let _hold = busy::alone(&data, "чистится библиотека модов").map_err(text)?;
     blocking(move || {
         majorlauncher_core::modlib::remove_unused(&data, keys.as_deref()).map_err(text)
     })

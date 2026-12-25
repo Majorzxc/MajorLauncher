@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use majorlauncher_core::busy;
 use majorlauncher_core::export::{self, Exported, Options, Preview};
 use tauri::State;
 
@@ -22,6 +23,8 @@ pub async fn export_build(
     path: String,
 ) -> CmdResult<Exported> {
     let data = state.data()?;
+    // Во время игры можно, а пока сборку меняют — в файл попала бы смесь.
+    let _hold = busy::build(&data, &id, "она экспортируется").map_err(text)?;
     let mut path = PathBuf::from(path.trim());
     if path
         .extension()

@@ -126,12 +126,18 @@ fn client_for(opts: &DownloadOptions) -> Result<reqwest::Client> {
         ))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30));
-    if let Some(proxy) = opts
-        .proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
+    builder = proxied(builder, opts.proxy.as_deref())?;
+    builder
+        .build()
+        .map_err(|e| Error::Other(format!("не удалось создать HTTP-клиент: {e}")))
+}
+
+/// Прокси из настроек; к этому же ПК — всегда напрямую.
+fn proxied(
+    mut builder: reqwest::ClientBuilder,
+    proxy: Option<&str>,
+) -> Result<reqwest::ClientBuilder> {
+    if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
         if !(proxy.starts_with("http://") || proxy.starts_with("https://")) {
             return Err(Error::Other(format!(
                 "прокси «{proxy}» не подходит: нужен адрес вида http://адрес:порт"
@@ -142,9 +148,14 @@ fn client_for(opts: &DownloadOptions) -> Result<reqwest::Client> {
             .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
         builder = builder.proxy(p);
     }
-    builder
-        .build()
-        .map_err(|e| Error::Other(format!("не удалось создать HTTP-клиент: {e}")))
+    Ok(builder)
+}
+
+/// Ответ, который повтор не исправит. «Долго ждал», «не тот кусок» и «слишком
+/// часто» (408, 416, 429) проходят со следующей попытки.
+fn hopeless(e: &Error) -> bool {
+    matches!(e, Error::HttpStatus { status, .. }
+        if (400..=499).contains(status) && !matches!(status, 408 | 416 | 429))
 }
 
 fn network(url: &str) -> impl FnOnce(reqwest::Error) -> Error + '_ {
@@ -188,6 +199,24 @@ impl Downloader {
         self.inner.read().unwrap().client.clone()
     }
 
+    /// Тот же прокси — своему клиенту (ИИ-разбору нужны другие таймауты).
+    pub(crate) fn with_proxy(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder> {
+        proxied(builder, self.opts().proxy.as_deref())
+    }
+
+    /// Есть ли интернет — тем же путём, которым лаунчер качает: через прокси,
+    /// если он задан. Любой ответ сервера значит «есть».
+    pub async fn online(&self) -> bool {
+        let ask = self.client().head("https://api.modrinth.com/").send();
+        matches!(
+            tokio::time::timeout(Duration::from_secs(6), ask).await,
+            Ok(Ok(_))
+        )
+    }
+
     fn opts(&self) -> DownloadOptions {
         self.inner.read().unwrap().opts.clone()
     }
@@ -199,11 +228,7 @@ impl Downloader {
         for attempt in 0..self.opts().retries {
             match self.get_once(url).await {
                 Ok(bytes) => return Ok(bytes),
-                Err(
-                    e @ Error::HttpStatus {
-                        status: 400..=499, ..
-                    },
-                ) => return Err(e),
+                Err(e) if hopeless(&e) => return Err(e),
                 Err(e) => last = Some(e),
             }
             tokio::time::sleep(backoff(attempt)).await;
@@ -231,17 +256,15 @@ impl Downloader {
                 Ok(resp) if resp.status().is_success() => {
                     return Ok(resp.bytes().await.map_err(network(url))?.to_vec());
                 }
-                Ok(resp) if resp.status().is_client_error() => {
-                    return Err(Error::HttpStatus {
-                        url: url.to_string(),
-                        status: resp.status().as_u16(),
-                    });
-                }
                 Ok(resp) => {
-                    last = Some(Error::HttpStatus {
+                    let e = Error::HttpStatus {
                         url: url.to_string(),
                         status: resp.status().as_u16(),
-                    })
+                    };
+                    if hopeless(&e) {
+                        return Err(e);
+                    }
+                    last = Some(e);
                 }
                 Err(e) => last = Some(network(url)(e)),
             }
@@ -308,13 +331,7 @@ impl Downloader {
                     Ok(()) => return Ok(()),
                     Err(e) => {
                         // 404 и прочие 4xx не исправятся повтором — сразу к зеркалу.
-                        let give_up = matches!(
-                            e,
-                            Error::HttpStatus {
-                                status: 400..=499,
-                                ..
-                            }
-                        );
+                        let give_up = hopeless(&e);
                         tracing::warn!("попытка {} для {url}: {e}", attempt + 1);
                         last = Some(e);
                         if give_up {
@@ -419,6 +436,69 @@ fn backoff(attempt: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Сервер, который отвечает по порядку: код и тело. На `Range` — всегда 416.
+    async fn serve_codes(answers: Vec<(u16, &'static [u8])>) -> String {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut answers = answers.into_iter();
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.ends_with(b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(n) if n > 0 => req.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_lowercase();
+                let (code, body): (u16, &[u8]) = if text.contains("range:") {
+                    (416, b"")
+                } else {
+                    answers.next().unwrap_or((500, b""))
+                };
+                let head = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(body).await;
+            }
+        });
+        format!("http://{addr}/f.bin")
+    }
+
+    /// Недокачанный кусок не подошёл серверу — файл качается с начала, а не
+    /// объявляется недоступным.
+    #[tokio::test]
+    async fn rejected_resume_starts_over() {
+        let url = serve_codes(vec![(200, b"hello")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(part_path(&path), b"hello").unwrap();
+        let dl = Downloader::new(DownloadOptions::default()).unwrap();
+        let task = Task {
+            url,
+            path: path.clone(),
+            sha1: None,
+            size: None,
+        };
+        dl.download(&task).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn busy_server_is_asked_again() {
+        let dl = Downloader::new(DownloadOptions::default()).unwrap();
+        let url = serve_codes(vec![(429, b""), (200, b"ok")]).await;
+        assert_eq!(dl.get_bytes(&url).await.unwrap(), b"ok");
+        // А «нет такого файла» повтор не исправит.
+        let url = serve_codes(vec![(404, b""), (200, b"ok")]).await;
+        assert!(dl.get_bytes(&url).await.is_err());
+    }
 
     #[test]
     fn mirrors_only_for_known_hosts() {

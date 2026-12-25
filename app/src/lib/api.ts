@@ -27,6 +27,8 @@ export interface StorageSettings {
   auto_snapshots: boolean;
   keep_snapshots: number;
   trash_days: number;
+  /// Через сколько дней убирать из библиотеки ненужный мод; 0 — не убирать.
+  unused_mods_days: number;
 }
 
 export interface Config {
@@ -427,6 +429,8 @@ export interface DataStatus {
   missing: string | null;
   /// Диск сменил букву: старый и новый путь.
   moved: [string, string] | null;
+  /// Файл настроек был испорчен — что лаунчер с этим сделал.
+  notice: string | null;
 }
 
 export interface DirCheck {
@@ -482,6 +486,14 @@ export interface Entry extends Instance {
   mods: number | null;
   /// Версия до 1.6: текстурпаки вместо ресурспаков, шейдеров нет.
   legacy?: boolean;
+}
+
+/// Сборка, которую не открыть: её описание испорчено, файлы на месте.
+export interface BrokenBuild {
+  /// Имя папки (у архивной — архива).
+  id: string;
+  archived: boolean;
+  error: string;
 }
 
 export interface TrashEntry {
@@ -593,6 +605,8 @@ export interface LibraryItem {
   size: number;
   added: number;
   all_builds: boolean;
+  /// Кроме этих сборок: оттуда файл убрали.
+  except?: string[];
   builds: string[];
 }
 
@@ -673,12 +687,18 @@ export interface LibMod {
   icon_url: string | null;
   loaders: ("fabric" | "quilt" | "forge" | "neoforge")[];
   builds: { build: string; name: string; enabled: boolean }[];
+  /// Нужен сборкам не на виду: в архиве, в корзине, с испорченным описанием.
+  stored: { name: string; place: "archive" | "trash" | "other" }[];
+  /// С какого времени не нужен ни одной сборке (секунды с 1970 года).
+  idle_since: number | null;
 }
 
 export interface ModLibrary {
   mods: LibMod[];
   total: number;
   unused: number;
+  /// Часть сборок не прочиталась — какие моды лишние, не известно.
+  problem: string | null;
 }
 
 /// Задача панели «Загрузки».
@@ -1056,6 +1076,9 @@ export const api = {
   addFiles: (id: string, folder: Folder, paths: string[]) => call<string[]>("build_add_files", { id, folder, paths }),
   setEnabled: (id: string, folder: Folder, file: string, enabled: boolean) =>
     call<string>("build_set_enabled", { id, folder, file, enabled }),
+  /// Убрать ресурспак или шейдер из сборки; "recycled" — ушёл в корзину Windows.
+  removePack: (id: string, folder: Folder, file: string) =>
+    call<"library" | "recycled">("build_remove_pack", { id, folder, file }),
   worlds: (id: string) => call<World[]>("build_worlds", { id }),
   logs: (id: string) => call<LogFile[]>("build_logs", { id }),
   thumbnail: (id: string, file: string) => call<string>("build_thumbnail", { id, file }),
@@ -1069,6 +1092,7 @@ export const api = {
 
   versions: (snapshots: boolean) => call<VersionInfo[]>("versions_list", { snapshots }),
   builds: () => call<Entry[]>("builds_list"),
+  brokenBuilds: () => call<BrokenBuild[]>("builds_broken"),
   groups: () => call<string[]>("builds_groups"),
   create: (name: string, version: string, loader: LoaderChoice, group: string | null) =>
     call<Instance>("build_create", { name, version, loader, group }),

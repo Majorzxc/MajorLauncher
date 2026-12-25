@@ -448,7 +448,7 @@ pub fn trash_screenshot(game_dir: &Path, file: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn to_recycle_bin(path: &Path) -> Result<()> {
+pub(crate) fn to_recycle_bin(path: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
@@ -479,7 +479,7 @@ fn to_recycle_bin(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn to_recycle_bin(path: &Path) -> Result<()> {
+pub(crate) fn to_recycle_bin(path: &Path) -> Result<()> {
     std::fs::remove_file(path).at(path)
 }
 

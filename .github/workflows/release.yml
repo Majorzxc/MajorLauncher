@@ -108,6 +108,19 @@ jobs:
         working-directory: app
         run: npx tauri bundle --bundles nsis
 
+      # `tauri bundle` вписывает в exe тип установщика — уже после подписи, и
+      # подпись от этого портится. Такой выпуск не должен выйти: прежде чем
+      # включать SignPath, подпись лаунчера надо перенести внутрь сборки
+      # установщика (bundle.windows.signCommand в tauri.conf.json).
+      - name: Лаунчер внутри установщика — подпись цела
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $setup = "target/release/bundle/nsis/MajorLauncher_${env:VERSION}_x64-setup.exe"
+          7z e $setup -otarget/inside majorlauncher.exe -y | Out-Null
+          $status = (Get-AuthenticodeSignature target/inside/majorlauncher.exe).Status
+          if ($status -ne "Valid") { throw "лаунчер внутри установщика без верной подписи: $status" }
+
       - name: Установщик — на подпись
         id: unsigned-setup
         if: vars.SIGNPATH_ORGANIZATION_ID != ''

@@ -373,9 +373,28 @@
     </button>
   </div>
 
+  {#if builds.broken.length}
+    <div class="rows broken">
+      {#each builds.broken as b (b.archived + b.id)}
+        <div class="row card">
+          <Icon name="warning" size={20} />
+          <div class="grow">
+            <b>{b.archived ? `Архив «${b.id}» не открывается` : `Сборка в папке «${b.id}» не открывается`}</b>
+            <span class="muted">Повреждено её описание, остальные файлы лаунчер не трогал. Подробно: {b.error}</span>
+          </div>
+          {#if !b.archived}
+            <button class="btn btn-sm" onclick={() => attempt("Папка", () => api.openFolder(b.id))}
+              ><Icon name="folder" size={16} />Открыть папку</button
+            >
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
   {#if builds.error}
     <p class="warn"><Icon name="error" size={18} />{builds.error}</p>
-  {:else if builds.loaded && active.length === 0 && archived.length === 0}
+  {:else if builds.loaded && active.length === 0 && archived.length === 0 && builds.broken.length === 0}
     <div class="empty">
       <Icon name="builds" size={32} />
       <h2>Создайте первую сборку</h2>
@@ -568,6 +587,15 @@
     display: flex;
     flex-direction: column;
     gap: var(--s2);
+  }
+  .broken {
+    margin-bottom: var(--s4);
+    color: var(--warning);
+  }
+  .broken .grow {
+    min-width: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
   }
   .row {
     display: flex;

@@ -11,7 +11,7 @@ use majorlauncher_core::datadir::{self, DirCheck, Located};
 use majorlauncher_core::relocate::{self, Method, Plan};
 use majorlauncher_core::{
     Appearance, CatalogSettings, Config, DownloadSettings, GameSettings, NoticeSettings,
-    StorageSettings, content, system,
+    StorageSettings, busy, content, system,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -154,6 +154,8 @@ pub struct DataStatus {
     pub missing: Option<String>,
     /// Диск сменил букву: откуда и куда перешёл путь.
     pub moved: Option<(String, String)>,
+    /// Файл настроек был испорчен — что лаунчер с этим сделал.
+    pub notice: Option<String>,
 }
 
 /// Найти папку данных, если по сохранённому пути её нет (диск сменил букву).
@@ -168,20 +170,20 @@ pub fn locate_data(state: &AppState) -> DataStatus {
             // Кэш проверенных файлов хранит полные пути — переводим на новую букву.
             relocate::rebase_cache(&from, &to);
             DataStatus {
-                missing: None,
                 moved: Some((from.display().to_string(), to.display().to_string())),
+                ..DataStatus::default()
             }
         }
         (Located::Missing, Some(saved)) => DataStatus {
             missing: Some(saved.display().to_string()),
-            moved: None,
+            ..DataStatus::default()
         },
         _ => DataStatus::default(),
     }
 }
 
 /// Проверить папку данных: окно спрашивает при открытии и по кнопке
-/// «Проверить снова». Перенос пути при запуске лаунчера сообщается один раз.
+/// «Проверить снова». Перенос пути и поломка настроек сообщаются один раз.
 #[tauri::command]
 pub async fn data_dir_check(app: AppHandle) -> CmdResult<DataStatus> {
     blocking(move || {
@@ -189,6 +191,7 @@ pub async fn data_dir_check(app: AppHandle) -> CmdResult<DataStatus> {
         let mut status = locate_data(&state);
         let earlier = state.data_moved.lock().unwrap().take();
         status.moved = status.moved.or(earlier);
+        status.notice = state.config.lock().unwrap().take_notice();
         Ok(status)
     })
     .await
@@ -294,8 +297,12 @@ pub struct Moved {
 /// Перенести папку данных. Прогресс — событием `data-move`.
 #[tauri::command]
 pub async fn data_move(app: AppHandle, state: State<'_, AppState>, to: String) -> CmdResult<Moved> {
-    let from = current_dir(&state)?;
+    let data = state.data()?;
+    let from = data.root().to_path_buf();
     let to = PathBuf::from(to.trim());
+    // Установка, обновление, архив: всё, что пишет в папку данных, должно
+    // закончиться, а новое до конца переноса не начнётся.
+    let _alone = busy::alone(&data, "идёт перенос папки данных").map_err(text)?;
     let cancel = {
         let mut r = state.relocation.lock().unwrap();
         if r.active {

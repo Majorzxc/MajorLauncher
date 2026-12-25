@@ -160,6 +160,7 @@
   <ul class="rows">
     {#each shown as i (i.file)}
       {@const where = i.builds.filter((id) => activeBuilds.some((b) => b.id === id))}
+      {@const without = (i.except ?? []).filter((id) => activeBuilds.some((b) => b.id === id))}
       <li class:sel={selected.includes(i.file)}>
         <input
           type="checkbox"
@@ -171,7 +172,13 @@
         <span class="grow">
           {i.file}
           <span class="muted small">
-            · {i.all_builds ? "во всех сборках" : where.length ? where.map(buildName).join(", ") : "ни в одной сборке"}
+            · {i.all_builds
+              ? without.length
+                ? `во всех сборках, кроме: ${without.map(buildName).join(", ")}`
+                : "во всех сборках"
+              : where.length
+                ? where.map(buildName).join(", ")
+                : "ни в одной сборке"}
           </span>
         </span>
         <span class="muted small">{size(i.size)}</span>

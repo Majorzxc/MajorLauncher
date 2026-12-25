@@ -187,6 +187,60 @@ const VERSIONS: VersionInfo[] = [
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Моды сборки: по одному на каждый отбор вкладки «Моды».
+const mod = (name: string, file: string, more: object = {}) => ({
+  file,
+  name,
+  version: "1.2.0",
+  enabled: true,
+  size: 1.4e6,
+  sha1: file,
+  loaders: ["neoforge"],
+  modrinth: { project_id: file, version_id: "v", title: name, version_number: "1.2.0", icon_url: null } as object | null,
+  trusted: false,
+  pinned: false,
+  update: null as object | null,
+  malware: null,
+  suspect: [],
+  ...more,
+});
+const MODS = [
+  mod("Sodium", "sodium-neoforge-0.9.2.jar", { update: { version_id: "n", version_number: "0.9.3" } }),
+  mod("Snow! Real Magic!", "SnowRealMagic-26.1.6.jar"),
+  mod("Serene Seasons", "SereneSeasons-26.1.2.jar.disabled", { enabled: false }),
+  mod("Biomes O' Plenty", "BiomesOPlenty-26.1.2.jar"),
+  mod("Мой мод", "my-mod.jar", { modrinth: null, trusted: true }),
+  ...Array.from({ length: 14 }, (_, i) => mod(`Мод для прокрутки ${i + 1}`, `filler-${i + 1}.jar`)),
+];
+const MOD_ISSUES = [
+  { level: "block", text: "Для «Biomes O' Plenty» нужен мод «terrablender» — его нет в сборке.", file: "BiomesOPlenty-26.1.2.jar", action: { kind: "search", query: "terrablender" } },
+  { level: "tip", text: "Есть обновление «Sodium»: 0.9.2 → 0.9.3.", file: "sodium-neoforge-0.9.2.jar", action: { kind: "update", version_id: "n", file: "sodium-neoforge-0.9.2.jar" } },
+];
+const pack = (folder: string, name: string, more: object = {}) => ({
+  folder,
+  entry: { file: name, name, size: 12e6, modified: now() - DAY, enabled: true, is_dir: false, ...more },
+});
+const PACKS = [
+  pack("resourcepacks", "Faithful 32x.zip"),
+  pack("resourcepacks", "Fresh Animations.zip"),
+  pack("resourcepacks", "Мой пак", { is_dir: true, size: 0 }),
+  pack("shaderpacks", "ComplementaryReimagined.zip"),
+];
+const LIB_MODS = () =>
+  MODS.slice(0, 5).map((m, i) => ({
+    key: `lib:${m.file}`,
+    file: m.file,
+    title: m.name,
+    version: m.version,
+    size: m.size,
+    in_library: true,
+    source: m.modrinth ? { project_id: "p", version_id: "v", title: m.name, version_number: m.version } : null,
+    icon_url: null,
+    loaders: m.loaders,
+    builds: i === 0 ? [{ build: "vyzhivanie", name: "Выживание с друзьями", enabled: true }] : [],
+    stored: i === 1 ? [{ name: "Старая сборка", place: "archive" }] : i === 2 ? [{ name: "Удалённая", place: "trash" }] : [],
+    idle_since: i > 2 ? now() - 12 * DAY : null,
+  }));
 export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise<T> {
   const d = db();
   const find = (id: string) => {
@@ -546,13 +600,47 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       throw new Error("в браузере игру не запустить");
     case "build_files":
       if (a.folder === "screenshots") return Array.from({ length: 5 }, (_, i) => ({ file: `2026-10-0${i + 1}_12.00.00.png`, name: "", size: 2e6, modified: now() - i * DAY, enabled: true, is_dir: false })) as T;
-      if (a.folder !== "mods") return [] as T;
+      if (a.folder !== "mods") return PACKS.filter((p) => p.folder === a.folder).map((p) => p.entry) as T;
       return [
         { file: "sodium-0.6.jar", name: "sodium-0.6.jar", size: 1.2e6, modified: now() - DAY, enabled: true, is_dir: false },
         { file: "journeymap.jar.disabled", name: "journeymap.jar", size: 4.5e6, modified: now() - 5 * DAY, enabled: false, is_dir: false },
       ] as T;
-    case "build_set_enabled":
-      return a.file as T;
+    case "build_set_enabled": {
+      // Как в ядре: выключенный файл — с «.disabled» на конце.
+      const name = a.file.replace(/\.disabled$/, "") + (a.enabled ? "" : ".disabled");
+      for (const x of [...MODS, ...PACKS.map((p) => p.entry)]) {
+        if (x.file === a.file) Object.assign(x, { file: name, enabled: a.enabled });
+      }
+      return name as T;
+    }
+    case "build_remove_pack": {
+      const i = PACKS.findIndex((p) => p.entry.file === a.file);
+      return (i >= 0 && PACKS.splice(i, 1)[0].entry.is_dir ? "recycled" : "library") as T;
+    }
+    case "mods_report":
+      await sleep(a.online ? 900 : 60);
+      return { mods: MODS.map((m) => ({ ...m })), issues: MOD_ISSUES, online: a.online } as T;
+    case "mods_remove": {
+      const i = MODS.findIndex((m) => m.file === a.file);
+      if (i >= 0) MODS.splice(i, 1);
+      return undefined as T;
+    }
+    case "library_list":
+      return PACKS.filter((p) => !p.entry.is_dir).map((p, i) => ({
+        folder: p.folder,
+        file: p.entry.name,
+        size: p.entry.size,
+        added: now() - i * DAY,
+        all_builds: i !== 1,
+        except: i === 0 ? ["tehno"] : [],
+        builds: i === 1 ? ["vyzhivanie"] : [],
+      })) as T;
+    case "library_mods": {
+      const mods = LIB_MODS();
+      const unused = mods.filter((m) => m.in_library && !m.builds.length && !m.stored.length);
+      const sum = (list: { size: number }[]) => list.reduce((s, m) => s + m.size, 0);
+      return { mods, total: sum(mods), unused: sum(unused), problem: null } as T;
+    }
     case "build_worlds":
       return [
         { folder: "New World", name: "Выживание", size: 84e6, last_played: now() - DAY, icon: null },
@@ -610,6 +698,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       return {
         missing: url.has("missing") ? "G:\\MajorLauncherData" : null,
         moved: url.has("moved") ? ["G:\\MajorLauncherData", "H:\\MajorLauncherData"] : null,
+        notice: url.has("restored") ? "Файл настроек был повреждён — лаунчер вернул прошлые настройки." : null,
       } as T;
     case "data_dir_suggestion":
     case "inspect_dir": {
@@ -692,7 +781,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
         current: "0.1.0",
         available: url.has("lupdate")
           ? {
-              version: "1.0.0",
+              version: "1.0.1",
               beta: false,
               notes: `## Что нового
 
@@ -701,7 +790,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
 
 [Все изменения](https://github.com/Majorzxc/MajorLauncher)`,
               published: "2026-11-10T12:00:00Z",
-              page: "https://github.com/Majorzxc/MajorLauncher/releases/tag/v1.0.0",
+              page: "https://github.com/Majorzxc/MajorLauncher/releases/tag/v1.0.1",
               size: 4_600_000,
             }
           : null,
@@ -738,6 +827,10 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
         has_cover: !!b.cover,
         archive_size: b.archived ? 310 * 1024 * 1024 : null,
       })) as Entry[] as T;
+    case "builds_broken":
+      return (url.has("broken")
+        ? [{ id: "tehno", archived: false, error: "не удалось разобрать описание сборки: EOF while parsing a value" }]
+        : []) as T;
     case "builds_groups":
       return [...new Set([...d.groups, ...d.builds.flatMap((b) => (b.group ? [b.group] : []))])] as T;
     // Каталог: в браузере — настоящий Modrinth (он отвечает и сайтам).

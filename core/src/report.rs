@@ -175,6 +175,14 @@ fn last_game_log(data: &DataDir) -> Option<(String, String)> {
     Some((format!("game-{}.log", last.instance.id), tail))
 }
 
+/// Адрес с логином: `http://ivan:secret@10.0.0.5:3128` → начало, логин с
+/// паролем, остальное. В пароле бывает и «@» — делит последняя.
+fn split_login(url: &str) -> Option<(&str, &str, &str)> {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let at = url.rfind('@').filter(|at| *at >= start)?;
+    Some((&url[..start], &url[start..at], &url[at + 1..]))
+}
+
 /// Собрать архив в `out`. `log_dir` — журналы лаунчера, `data` — папка
 /// данных, если она есть (без неё — только журнал и сведения о ПК).
 pub fn collect(
@@ -183,7 +191,18 @@ pub fn collect(
     config: &Config,
     data: Option<&DataDir>,
 ) -> Result<Collected> {
-    let private = private(data);
+    let mut private = private(data);
+    let mut config = config.clone();
+    // Логин и пароль прокси: в самих настройках и там, где они могли попасть
+    // в журнал.
+    if let Some((scheme, login, host)) = split_login(&config.downloads.proxy) {
+        for part in std::iter::once(login).chain(login.split(':')) {
+            if part.len() >= 3 {
+                private.push((part.to_string(), "<прокси>"));
+            }
+        }
+        config.downloads.proxy = format!("{scheme}<прокси>@{host}");
+    }
     let clean = |text: &str| sanitize(text, &private);
     let mut entries: Vec<(String, String)> = Vec::new();
     for name in [LOG, OLD_LOG] {
@@ -192,7 +211,7 @@ pub fn collect(
         }
     }
     entries.push(("system.txt".into(), clean(&system_text(data))));
-    let settings = serde_json::to_string_pretty(config).expect("настройки сериализуются");
+    let settings = serde_json::to_string_pretty(&config).expect("настройки сериализуются");
     entries.push(("config.json".into(), clean(&settings)));
     if let Some(d) = data {
         entries.push(("builds.txt".into(), clean(&builds_text(d))));
@@ -243,6 +262,36 @@ mod tests {
         std::io::Read::read_to_string(&mut zip.by_name(LOG).unwrap(), &mut log).unwrap();
         assert!(!log.contains("Ivan"), "{log}");
         assert!(!log.contains("abcdef123456"), "{log}");
+    }
+
+    /// Пароль прокси не уходит ни с настройками, ни с журналом.
+    #[test]
+    fn proxy_password_stays_home() {
+        let proxy = "http://ivanov:S3cret@Pass@10.0.0.5:3128";
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join(LOG),
+            format!("WARN прокси «{proxy}» не подходит\n"),
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.downloads.proxy = proxy.into();
+        let out = dir.path().join("logs.zip");
+        collect(&out, &logs, &config, None).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        for name in ["config.json", LOG] {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+            assert!(
+                !text.contains("S3cret") && !text.contains("ivanov") && !text.contains("Pass"),
+                "{name}: {text}"
+            );
+        }
+        assert_eq!(config.downloads.proxy, proxy, "сами настройки не тронуты");
+        assert_eq!(split_login("http://10.0.0.5:3128"), None);
+        assert_eq!(split_login(""), None);
     }
 
     #[test]
