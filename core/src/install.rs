@@ -230,7 +230,17 @@ async fn load_version(
     mode: Mode,
 ) -> Result<VersionJson> {
     let local = data.version_json(requested);
-    if let Some((child, parent)) = read_child(&local)? {
+    // Описание испорчено (оборвалась запись) — как будто его нет: скачаем снова.
+    let (child, broken) = match read_child(&local) {
+        Ok(child) => (child, false),
+        Err(e @ Error::Json { .. }) => {
+            tracing::warn!("{e} — описание будет скачано заново");
+            (None, true)
+        }
+        Err(e) => return Err(e),
+    };
+    let saved = local.exists() && !broken;
+    if let Some((child, parent)) = child {
         let parent = Box::pin(load_version(data, dl, &parent, mode)).await?;
         let parent_path = data.version_json(&parent.id);
         let parent_json: serde_json::Value = json(
@@ -244,16 +254,15 @@ async fn load_version(
         });
     }
     let is_alias = matches!(requested, "release" | "latest" | "snapshot");
-    let local = data.version_json(requested);
 
-    if mode == Mode::Launch && !is_alias && local.exists() {
+    if mode == Mode::Launch && !is_alias && saved {
         return read_version(&local);
     }
 
     let manifest = match fetch_manifest(data, dl).await {
         Ok(m) => m,
-        Err(e) if e.is_network() => {
-            if !is_alias && local.exists() {
+        Err(e) if e.is_down() => {
+            if !is_alias && saved {
                 tracing::warn!("нет связи с Mojang, берём сохранённое описание версии: {e}");
                 return read_version(&local);
             }
@@ -264,7 +273,7 @@ async fn load_version(
 
     let Some(entry) = manifest.find(requested) else {
         // Версии нет в списке Mojang, но она есть локально (на будущее: свои версии).
-        if local.exists() {
+        if saved {
             return read_version(&local);
         }
         return Err(Error::VersionNotFound(requested.to_string()));
@@ -274,10 +283,7 @@ async fn load_version(
     let up_to_date = sha1_file(&path).is_ok_and(|s| s.eq_ignore_ascii_case(&entry.sha1));
     if !up_to_date {
         let bytes = dl.get_verified(&entry.url, &entry.sha1).await?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).at(dir)?;
-        }
-        std::fs::write(&path, bytes).at(&path)?;
+        crate::paths::write_atomic(&path, &bytes)?;
     }
     read_version(&path)
 }
@@ -309,11 +315,10 @@ pub async fn fetch_manifest(data: &DataDir, dl: &Downloader) -> Result<VersionMa
     match dl.get_bytes(VERSION_MANIFEST_URL).await {
         Ok(bytes) => {
             let manifest = json(&bytes, "список версий Mojang")?;
-            std::fs::create_dir_all(data.cache()).at(&data.cache())?;
-            std::fs::write(&path, &bytes).at(&path)?;
+            crate::paths::write_quick(&path, &bytes)?;
             Ok(manifest)
         }
-        Err(e) if e.is_network() && path.exists() => {
+        Err(e) if e.is_down() && path.exists() => {
             tracing::warn!("нет связи с Mojang, берём сохранённый список версий: {e}");
             let bytes = std::fs::read(&path).at(&path)?;
             json(&bytes, "сохранённый список версий")
@@ -528,6 +533,28 @@ fn extract_natives(jars: &[NativeJar], dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Пустое описание версии (оборвалась запись): и «Играть», и «Проверить
+    /// файлы» идут за новым, а не упираются в испорченное.
+    #[tokio::test]
+    async fn broken_version_is_downloaded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let path = data.version_json("1.21.1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        // Прокси в никуда: до сети дело дошло, но без настоящих загрузок.
+        let dl = Downloader::new(crate::download::DownloadOptions {
+            proxy: Some("http://127.0.0.1:9".into()),
+            retries: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        for mode in [Mode::Launch, Mode::Verify] {
+            let e = load_version(&data, &dl, "1.21.1", mode).await.unwrap_err();
+            assert!(matches!(e, Error::NotInstalledOffline(_)), "{mode:?}: {e}");
+        }
+    }
 
     #[test]
     fn skips_foreign_architectures() {

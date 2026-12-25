@@ -15,7 +15,7 @@
       label: "Claude (Anthropic)",
       url: "https://api.anthropic.com/v1",
       key: "https://console.anthropic.com/settings/keys",
-      about: "Ключ — в консоли Anthropic. По умолчанию модель claude-opus-5-5.",
+      about: "Ключ — в консоли Anthropic. По умолчанию модель claude-opus-5-6.",
     },
     {
       value: "openai",
@@ -201,7 +201,7 @@
         <input
           class="input grow"
           list="ai-models"
-          placeholder={opts.provider === "anthropic" ? "claude-opus-5-5" : "Выберите из списка или впишите"}
+          placeholder={opts.provider === "anthropic" ? "claude-opus-5-6" : "Выберите из списка или впишите"}
           value={opts.model}
           onchange={(e) => save({ model: e.currentTarget.value.trim() })}
         />

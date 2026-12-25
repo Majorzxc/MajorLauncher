@@ -148,6 +148,12 @@ fn read_index(pack: &Path) -> Result<(Index, PackInfo)> {
     } else {
         (Loader::Vanilla, None)
     };
+    // Из версий собираются имена папок и адреса — чужому файлу здесь не верим.
+    for v in std::iter::once(&game).chain(&loader_version) {
+        if !crate::paths::version_ok(v) {
+            return Err(Error::Other(format!("в сборке недопустимая версия «{v}»")));
+        }
+    }
     let client: Vec<&PackFile> = index.files.iter().filter(|f| wanted(f)).collect();
     let info = PackInfo {
         name: index.name.clone(),
@@ -186,7 +192,7 @@ fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
 /// Часть пути, которую Windows создаст как написано: не устройство (`CON`,
 /// `NUL`, `COM1`…, в том числе с расширением) и без точки или пробела на
 /// конце — их Windows молча отбрасывает, и имя совпало бы с другим.
-fn windows_name_ok(part: &str) -> bool {
+pub(crate) fn windows_name_ok(part: &str) -> bool {
     if part.ends_with(['.', ' ']) {
         return false;
     }
@@ -818,7 +824,10 @@ async fn update_from(
     .await;
     // Не вышло на полпути — вернуть сборку как была, не оставлять смесь версий.
     applied.map_err(|e| match crate::snapshots::restore(data, build, &snapshot.id) {
-        Ok(()) => Error::Other(format!("обновление не удалось, сборка возвращена как была: {e}")),
+        // Снапшот хранит моды, их настройки и версии — об остальном честно.
+        Ok(()) => Error::Other(format!(
+            "обновление не удалось: {e}. Моды, папка config и версии возвращены как были; прочие файлы сборки (например, скрипты kubejs или ресурспаки) могли успеть обновиться"
+        )),
         Err(r) => Error::Other(format!(
             "обновление не удалось ({e}), и вернуть сборку не вышло ({r}) — откатите снапшот «перед обновлением» вручную"
         )),

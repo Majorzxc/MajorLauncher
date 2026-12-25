@@ -110,13 +110,7 @@ impl VerifyCache {
             return Ok(());
         }
         let bytes = serde_json::to_vec(&*self.entries.lock().unwrap()).expect("кэш сериализуется");
-        if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).at(dir)?;
-        }
-        // Через временный файл: оборванная запись не портит кэш.
-        let tmp = self.file.with_extension("tmp");
-        std::fs::write(&tmp, bytes).at(&tmp)?;
-        std::fs::rename(&tmp, &self.file).at(&self.file)?;
+        crate::paths::write_quick(&self.file, &bytes)?;
         *self.dirty.lock().unwrap() = false;
         Ok(())
     }
@@ -229,6 +223,27 @@ mod tests {
 
         cache.save().unwrap();
         assert!(dir.path().join("cache.json").exists());
+    }
+
+    /// Проверка файлов и установка сохраняют кэш одновременно.
+    #[test]
+    fn parallel_saves_do_not_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        let path = dir.path().join("cache/verified.json");
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    for i in 0..60 {
+                        let cache = VerifyCache::load(path.clone());
+                        cache.record(&file, &format!("{i:040}"));
+                        cache.save().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(VerifyCache::load(path).entries.lock().unwrap().len(), 1);
     }
 
     #[test]

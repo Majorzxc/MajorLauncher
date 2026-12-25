@@ -136,6 +136,25 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     replace(path, bytes, true)
 }
 
+/// То же для кэшей, без сброса на диск: пропадёт — посчитается заново. Записи
+/// идут по одной: два потока не пишут в один временный файл.
+pub(crate) fn write_quick(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(path, bytes, false)
+}
+
+/// Годится ли версия игры или загрузчика из чужого файла. Из неё собираются
+/// имя папки и адрес, поэтому «..», `/`, `:` и `#` недопустимы. Пробелы, `+` и
+/// `∞` бывают и у настоящих версий.
+pub(crate) fn version_ok(version: &str) -> bool {
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|#%&".contains(c);
+    !version.is_empty()
+        && version.len() <= 100
+        && !version.contains("..")
+        && !version.starts_with(['.', ' '])
+        && !version.ends_with(['.', ' '])
+        && !version.contains(bad)
+}
+
 fn replace(path: &Path, bytes: &[u8], flush: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).at(dir)?;
@@ -239,6 +258,33 @@ pub(crate) fn read_safe<T: DeserializeOwned>(path: &Path, what: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_cannot_leave_the_data_folder() {
+        for good in [
+            "1.21.1",
+            "26.1.2.130",
+            "0.16.10+build.3",
+            "1.14.2 Pre-Release 1",
+            "20w14∞",
+            "3D Shareware v1.34",
+            "1.7.10-10.13.4.1614-1.7.10",
+        ] {
+            assert!(version_ok(good), "{good}");
+        }
+        for bad in [
+            "",
+            "..",
+            "../../evil",
+            "0.16.10/profile/json#/../evil",
+            "C:\\x",
+            "1.21 ",
+            ".hidden",
+            "a\nb",
+        ] {
+            assert!(!version_ok(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn broken_file_comes_back_from_the_backup() {

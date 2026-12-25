@@ -374,6 +374,7 @@ fn main() {
             builds::trash_purge,
             content::build_files,
             content::build_set_enabled,
+            content::build_remove_pack,
             content::build_add_files,
             content::build_worlds,
             content::build_logs,

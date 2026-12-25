@@ -120,28 +120,45 @@
       step === 3,
   );
 
+  // Сборка уже создана, но обложка или миры не скопировались: «Повторить»
+  // продолжает с ней же, а не делает вторую.
+  let made = $state<{ id: string; name: string } | null>(null);
+  let coverDone = false;
+  const copied = new Set<string>();
+
   async function create() {
     creating = true;
     error = "";
     try {
-      const b = await api.create(name, version, { loader, version: loaderVersion }, group);
-      if (cover) {
-        await api.setCover(b.id, cover);
-        builds.covers[b.id] = `data:image/png;base64,${cover}`;
+      made ??= await api.create(name, version, { loader, version: loaderVersion }, group);
+      if (cover && !coverDone) {
+        await api.setCover(made.id, cover);
+        builds.covers[made.id] = `data:image/png;base64,${cover}`;
+        coverDone = true;
       }
       if (worldsFrom) {
-        for (const w of await api.worlds(worldsFrom)) await api.copyWorld(worldsFrom, w.folder, b.id);
+        for (const w of await api.worlds(worldsFrom)) {
+          if (copied.has(w.folder)) continue;
+          await api.copyWorld(worldsFrom, w.folder, made.id);
+          copied.add(w.folder);
+        }
       }
-      oncreated(b.name);
+      oncreated(made.name);
     } catch (e) {
-      error = String(e);
+      error = made ? `Сборка создана, но скопировалось не всё: ${e}` : String(e);
     } finally {
       creating = false;
     }
   }
+
+  // Закрыли после создания — сборка есть, список должен её показать.
+  function close() {
+    if (made) oncreated(made.name);
+    else onclose();
+  }
 </script>
 
-<Modal title="Новая сборка" width={720} {onclose}>
+<Modal title="Новая сборка" width={720} onclose={close} closable={!creating}>
   <ol class="steps">
     {#each STEPS as s, i}
       <li class:done={i < step} class:now={i === step}><span>{i + 1}</span>{s}</li>
@@ -245,12 +262,16 @@
   </div>
 
   {#snippet footer()}
-    {#if step > 0}<button class="btn btn-quiet" onclick={() => step--}>Назад</button>{/if}
+    {#if made}
+      <button class="btn btn-quiet" disabled={creating} onclick={close}>Оставить как есть</button>
+    {:else if step > 0}
+      <button class="btn btn-quiet" disabled={creating} onclick={() => step--}>Назад</button>
+    {/if}
     {#if step < 3}
       <button class="btn btn-primary" disabled={!canNext} onclick={() => step++}>Далее</button>
     {:else}
       <button class="btn btn-primary" disabled={creating} onclick={create}>
-        {creating ? "Создаю…" : "Создать сборку"}
+        {creating ? "Создаю…" : made ? "Повторить" : "Создать сборку"}
       </button>
     {/if}
   {/snippet}

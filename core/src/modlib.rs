@@ -361,6 +361,7 @@ pub fn sweep(data: &DataDir, days: u32) -> Result<Swept> {
                 size: std::fs::metadata(path).ok()?.len(),
                 added: crate::builds::now(),
                 all_builds: false,
+                except: Vec::new(),
                 builds: Vec::new(),
                 source: known.map(|k| Source {
                     project_id: k.project_id,

@@ -23,6 +23,9 @@ pub struct Item {
     /// Класть во все сборки.
     #[serde(default)]
     pub all_builds: bool,
+    /// Кроме этих: оттуда игрок файл убрал.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
     /// Или только в эти.
     #[serde(default)]
     pub builds: Vec<String>,
@@ -32,6 +35,14 @@ pub struct Item {
     /// С какого времени мод не нужен ни одной сборке (секунды с 1970 года).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_since: Option<u64>,
+}
+
+impl Item {
+    /// Должен ли файл лежать в этой сборке.
+    fn wanted(&self, build: &str) -> bool {
+        let named = |list: &[String]| list.iter().any(|b| b == build);
+        named(&self.builds) || (self.all_builds && !named(&self.except))
+    }
 }
 
 /// Файл из каталога Modrinth.
@@ -127,6 +138,7 @@ impl Library {
             file,
             added: now(),
             all_builds: true,
+            except: Vec::new(),
             builds: Vec::new(),
             source: None,
             idle_since: None,
@@ -152,6 +164,7 @@ impl Library {
             .find(|i| i.folder == folder && i.file == file)
             .ok_or_else(|| Error::Other(format!("«{file}» нет в библиотеке")))?;
         item.all_builds = all_builds;
+        item.except = Vec::new();
         item.builds = builds;
         let out = item.clone();
         self.save(&lib)?;
@@ -165,9 +178,11 @@ impl Library {
         let path = self.path(folder, file);
         if let Ok(meta) = std::fs::metadata(&path) {
             for dir in game_dirs {
-                let copy = dir.join(folder.dir()).join(file);
-                if is_same(&meta, &copy) {
-                    let _ = std::fs::remove_file(&copy);
+                for name in names(file) {
+                    let copy = dir.join(folder.dir()).join(name);
+                    if is_same(&meta, &copy) {
+                        let _ = std::fs::remove_file(&copy);
+                    }
                 }
             }
             std::fs::remove_file(&path).at(&path)?;
@@ -242,6 +257,7 @@ impl Library {
                     size,
                     added: now(),
                     all_builds: false,
+                    except: Vec::new(),
                     builds: Vec::new(),
                     source: Some(source),
                     idle_since: None,
@@ -283,6 +299,7 @@ impl Library {
             file,
             added: now(),
             all_builds: false,
+            except: Vec::new(),
             builds: Vec::new(),
             source: None,
             idle_since: None,
@@ -385,7 +402,7 @@ impl Library {
             let Ok(meta) = std::fs::metadata(&from) else {
                 continue;
             };
-            for name in [item.file.clone(), format!("{}.disabled", item.file)] {
+            for name in names(&item.file) {
                 let to = game_dir.join(item.folder.dir()).join(name);
                 let same_size = std::fs::metadata(&to).is_ok_and(|m| m.len() == meta.len());
                 if !same_size || is_same(&meta, &to) {
@@ -427,13 +444,55 @@ impl Library {
             .items
             .iter_mut()
             .find(|i| i.folder == folder && i.file == file)
-            && !item.all_builds
-            && !item.builds.iter().any(|b| b == build)
+            && !item.wanted(build)
         {
-            item.builds.push(build.to_string());
+            if item.all_builds {
+                item.except.retain(|b| b != build);
+            } else {
+                item.builds.push(build.to_string());
+            }
             self.save(&lib)?;
         }
         Ok(())
+    }
+
+    /// Убрать ресурспак или шейдер из одной сборки (`file` — как он называется
+    /// в ней, выключенный — с `.disabled`). Файл библиотеки остаётся в ней и в
+    /// других сборках; свой zip переезжает в библиотеку, чтобы его можно было
+    /// вернуть; папка — в корзину Windows.
+    pub fn take_out(
+        &self,
+        folder: Folder,
+        file: &str,
+        build: &str,
+        game_dir: &Path,
+    ) -> Result<TakenOut> {
+        let path = crate::content::inside(game_dir, folder, file)?;
+        let plain = file.trim_end_matches(DISABLED);
+        let ours = std::fs::metadata(self.path(folder, plain)).is_ok_and(|m| is_same(&m, &path));
+        if !ours {
+            if path.is_dir() || check_folder(folder).is_err() {
+                crate::content::to_recycle_bin(&path)?;
+                return Ok(TakenOut::Recycled);
+            }
+            self.adopt(folder, &path)?;
+            return Ok(TakenOut::Library);
+        }
+        // Сначала файл: если его держит игра, выбор «где использовать» не
+        // меняется.
+        std::fs::remove_file(&path).at(&path)?;
+        let _lock = edit_lock();
+        let mut lib = self.load()?;
+        for item in &mut lib.items {
+            if item.folder == folder && item.file == plain {
+                item.builds.retain(|b| b != build);
+                if item.all_builds && !item.except.iter().any(|b| b == build) {
+                    item.except.push(build.to_string());
+                }
+            }
+        }
+        self.save(&lib)?;
+        Ok(TakenOut::Library)
     }
 
     /// Положить файл библиотеки в папку сборки сейчас.
@@ -467,10 +526,14 @@ impl Library {
                 continue;
             };
             for (id, dir) in &builds {
-                let wanted = item.all_builds || item.builds.iter().any(|b| b == id);
-                let here = dir.join(item.folder.dir()).join(&item.file);
-                if !wanted && is_same(&meta, &here) {
-                    let _ = std::fs::remove_file(&here);
+                if item.wanted(id) {
+                    continue;
+                }
+                for name in names(&item.file) {
+                    let here = dir.join(item.folder.dir()).join(name);
+                    if is_same(&meta, &here) {
+                        let _ = std::fs::remove_file(&here);
+                    }
                 }
             }
         }
@@ -487,12 +550,14 @@ impl Library {
             if item.folder == Folder::Mods {
                 continue;
             }
-            if !item.all_builds && !item.builds.iter().any(|b| b == build) {
+            if !item.wanted(build) {
                 continue;
             }
             let from = self.path(item.folder, &item.file);
-            let to = game_dir.join(item.folder.dir()).join(&item.file);
-            if to.exists() || !from.exists() {
+            let dir = game_dir.join(item.folder.dir());
+            let to = dir.join(&item.file);
+            // Выключенный игроком пак уже здесь — второй не кладём.
+            if names(&item.file).iter().any(|n| dir.join(n).exists()) || !from.exists() {
                 continue;
             }
             std::fs::create_dir_all(to.parent().expect("есть папка")).at(&to)?;
@@ -504,6 +569,23 @@ impl Library {
         }
         Ok(())
     }
+}
+
+const DISABLED: &str = ".disabled";
+
+/// Как файл библиотеки может называться в сборке: включённый и выключенный.
+fn names(file: &str) -> [String; 2] {
+    [file.to_string(), format!("{file}{DISABLED}")]
+}
+
+/// Куда делся файл, убранный из сборки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TakenOut {
+    /// Остался в библиотеке.
+    Library,
+    /// Лежит в корзине Windows.
+    Recycled,
 }
 
 /// Тот же файл, что в библиотеке: у жёсткой ссылки те же размер и время.
@@ -596,6 +678,71 @@ mod tests {
         std::fs::write(&in_a, "свой, другой").unwrap();
         lib.sync(&data).unwrap();
         assert!(in_a.exists());
+    }
+
+    /// Пак «во всех сборках» можно убрать или выключить в одной (замечание
+    /// автора 25.12.2026): при запуске он туда не возвращается.
+    #[test]
+    fn pack_can_leave_one_build() {
+        use crate::builds::{Builds, LoaderChoice};
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path().join("data"));
+        let lib = Library::new(&data);
+        let packs = Folder::ResourcePacks;
+        for f in ["Pack.zip", "Off.zip"] {
+            let src = root.path().join(f);
+            std::fs::write(&src, f).unwrap();
+            lib.add(packs, &src).unwrap();
+        }
+        let builds = Builds::new(data.clone());
+        let make = |n: &str| {
+            builds
+                .create(n, "1.21.1", LoaderChoice::default(), None)
+                .unwrap()
+                .id
+        };
+        let (a, b) = (make("A"), make("B"));
+        let dir = |id: &str| data.instance(id);
+        let has = |id: &str, f: &str| dir(id).join("resourcepacks").join(f).exists();
+
+        assert_eq!(
+            lib.take_out(packs, "Pack.zip", &a, &dir(&a)).unwrap(),
+            TakenOut::Library
+        );
+        crate::content::set_enabled(&dir(&a), packs, "Off.zip", false).unwrap();
+        // Запуск и раскладка по сборкам ничего не возвращают.
+        lib.link_into(&a, &dir(&a)).unwrap();
+        lib.sync(&data).unwrap();
+        assert!(!has(&a, "Pack.zip"), "убран из A");
+        assert!(has(&b, "Pack.zip"), "в B остался");
+        assert!(
+            has(&a, "Off.zip.disabled") && !has(&a, "Off.zip"),
+            "выключен"
+        );
+        assert!(has(&make("C"), "Pack.zip"), "новая сборка его получает");
+
+        // Поставили снова из каталога — вернулся.
+        lib.use_in(packs, "Pack.zip", &a).unwrap();
+        lib.sync(&data).unwrap();
+        assert!(has(&a, "Pack.zip"));
+
+        // Выключенный убирается так же, а выбор «ни в одной» снимает и его.
+        lib.take_out(packs, "Off.zip.disabled", &a, &dir(&a))
+            .unwrap();
+        lib.sync(&data).unwrap();
+        assert!(!has(&a, "Off.zip") && !has(&a, "Off.zip.disabled"));
+        crate::content::set_enabled(&dir(&b), packs, "Off.zip", false).unwrap();
+        lib.set(packs, "Off.zip", false, vec![]).unwrap();
+        lib.sync(&data).unwrap();
+        assert!(!has(&b, "Off.zip.disabled"));
+
+        // Свой zip переезжает в библиотеку, а не пропадает.
+        std::fs::write(dir(&a).join("resourcepacks/Mine.zip"), "мой").unwrap();
+        lib.take_out(packs, "Mine.zip", &a, &dir(&a)).unwrap();
+        lib.sync(&data).unwrap();
+        assert!(!has(&a, "Mine.zip") && !has(&b, "Mine.zip"));
+        assert!(lib.path(packs, "Mine.zip").exists());
+        assert!(lib.take_out(packs, "..\\x", &a, &dir(&a)).is_err());
     }
 
     #[test]

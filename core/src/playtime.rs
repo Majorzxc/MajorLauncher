@@ -300,14 +300,16 @@ impl Stats {
     /// Все сессии. Повреждённые строки пропускаются: из-за одной битой строки
     /// (например, свет выключили во время записи) статистика не пропадает.
     pub fn load(&self) -> Result<Vec<SessionRecord>> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        // Байтами, а не текстом: оборваться запись могла и посреди русской
+        // буквы, и тогда как текст не прочитался бы весь файл.
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e).at(&self.path),
         };
-        Ok(text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
+        Ok(bytes
+            .split(|b| *b == b'\n')
+            .filter_map(|l| serde_json::from_slice(l).ok())
             .collect())
     }
 }
@@ -794,6 +796,22 @@ mod tests {
         assert_eq!(s.places[0].seconds, 42);
     }
 
+    /// Свет выключили посреди русской буквы — прежние игры целы.
+    #[test]
+    fn stats_survive_a_torn_letter() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let good =
+            r#"{"build":"b","build_name":"Б","version":"1.21.1","start":1,"end":5,"places":[]}"#;
+        let mut bytes = format!("{good}\n{{\"build\":\"").into_bytes();
+        bytes.push(0xD0);
+        std::fs::write(data.root().join("stats.jsonl"), bytes).unwrap();
+        let stats = Stats::new(&data);
+        let old = stats.load().unwrap();
+        assert_eq!(old.len(), 1);
+        stats.append(&old[0]).unwrap();
+        assert_eq!(stats.load().unwrap().len(), 2, "и новые записываются");
+    }
     #[test]
     fn stats_file_skips_broken_lines() {
         let dir = tempfile::tempdir().unwrap();

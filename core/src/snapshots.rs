@@ -543,6 +543,21 @@ mod tests {
         i.id
     }
 
+    /// Архив и обратно: сборка та же, снапшот по-прежнему «как сейчас».
+    #[test]
+    fn archive_does_not_look_like_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let id = build(&data);
+        let mods = data.instance(&id).join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("a.jar"), b"mod a").unwrap();
+        take(&data, &id, "до архива", false).unwrap();
+        let builds = Builds::new(data.clone());
+        builds.archive(&id).unwrap();
+        builds.unarchive(&id).unwrap();
+        assert!(list(&data, &id).unwrap()[0].current);
+    }
     #[test]
     fn take_restore_and_dedupe() {
         let root = tempfile::tempdir().unwrap();

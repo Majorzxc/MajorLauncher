@@ -286,15 +286,25 @@ async fn install_optimizers(
         }];
     }
     // Что уже стоит: проекты Modrinth и имена файлов (OptiFine не с Modrinth).
-    let report = mods::report(dl, data, build, true).await.ok();
+    // Не узнали — не ставим ничего: рядом с OptiFine Sodium сломал бы игру.
+    let report = match mods::report(dl, data, build, true).await {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![Step {
+                title: "Оптимизаторы".into(),
+                state: State::Failed,
+                text: format!("не поставлены: не удалось проверить моды сборки ({e})"),
+            }];
+        }
+    };
     let installed: HashSet<String> = report
+        .mods
         .iter()
-        .flat_map(|r| r.mods.iter())
         .filter_map(|m| m.modrinth.as_ref().map(|k| k.project_id.clone()))
         .collect();
     let files: Vec<String> = report
+        .mods
         .iter()
-        .flat_map(|r| r.mods.iter())
         .map(|m| format!("{} {}", m.file, m.name).to_lowercase())
         .collect();
     let has_file = |needle: &str| files.iter().any(|f| f.contains(needle));

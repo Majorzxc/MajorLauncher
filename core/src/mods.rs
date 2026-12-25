@@ -254,12 +254,8 @@ fn read_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).at(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value).expect("кэш сериализуется")).at(&tmp)?;
-    std::fs::rename(&tmp, path).at(path)
+    let bytes = serde_json::to_vec(value).expect("кэш сериализуется");
+    crate::paths::write_quick(path, &bytes)
 }
 
 fn trusted_path(data: &DataDir) -> PathBuf {

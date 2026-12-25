@@ -605,6 +605,8 @@ export interface LibraryItem {
   size: number;
   added: number;
   all_builds: boolean;
+  /// Кроме этих сборок: оттуда файл убрали.
+  except?: string[];
   builds: string[];
 }
 
@@ -1074,6 +1076,9 @@ export const api = {
   addFiles: (id: string, folder: Folder, paths: string[]) => call<string[]>("build_add_files", { id, folder, paths }),
   setEnabled: (id: string, folder: Folder, file: string, enabled: boolean) =>
     call<string>("build_set_enabled", { id, folder, file, enabled }),
+  /// Убрать ресурспак или шейдер из сборки; "recycled" — ушёл в корзину Windows.
+  removePack: (id: string, folder: Folder, file: string) =>
+    call<"library" | "recycled">("build_remove_pack", { id, folder, file }),
   worlds: (id: string) => call<World[]>("build_worlds", { id }),
   logs: (id: string) => call<LogFile[]>("build_logs", { id }),
   thumbnail: (id: string, file: string) => call<string>("build_thumbnail", { id, file }),

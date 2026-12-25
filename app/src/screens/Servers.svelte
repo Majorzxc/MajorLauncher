@@ -46,9 +46,11 @@
   async function run(what: string, f: () => Promise<typeof servers.view>) {
     try {
       servers.view = await f();
+      return true;
     } catch (e) {
       toast(`${what}: ${e}`, { error: true });
       loadServers();
+      return false;
     }
   }
 
@@ -61,7 +63,7 @@
 
   async function remove(s: ServerRow) {
     const at = list.indexOf(s);
-    await run("Удаление", () => api.serverRemove(servers.build, s.index, s.address));
+    if (!(await run("Удаление", () => api.serverRemove(servers.build, s.index, s.address)))) return;
     toast(`Сервер «${s.name}» удалён`, {
       action: {
         label: "Вернуть",

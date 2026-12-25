@@ -7,6 +7,7 @@
 //! не распаковывая).
 
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -162,6 +163,9 @@ impl LoaderChoice {
             .filter(|v| !v.is_empty());
         match (self.loader, version) {
             (Loader::Vanilla, _) => Ok((Loader::Vanilla, None)),
+            (_, Some(v)) if !crate::paths::version_ok(&v) => Err(Error::Other(format!(
+                "недопустимая версия загрузчика «{v}»"
+            ))),
             (loader, Some(v)) => Ok((loader, Some(v))),
             (loader, None) => Err(Error::Other(format!(
                 "не выбрана версия {}",
@@ -367,6 +371,11 @@ impl Builds {
         let name = clean_name(name)?;
         if version.trim().is_empty() {
             return Err(Error::Other("не выбрана версия игры".into()));
+        }
+        if !crate::paths::version_ok(version.trim()) {
+            return Err(Error::Other(format!(
+                "недопустимая версия игры «{version}»"
+            )));
         }
         let (loader, loader_version) = loader.checked()?;
         let id = self.free_id(&slug(&name))?;
@@ -690,7 +699,10 @@ impl Builds {
 
         let zip_path = archive.join(format!("{id}.zip"));
         let tmp = archive.join(format!("{id}.zip.tmp"));
-        zip_dir(&dir, &tmp)?;
+        if let Err(e) = zip_build(&dir, &tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         std::fs::rename(&tmp, &zip_path).at(&zip_path)?;
         if dir.join(COVER).exists() {
             let cover = archive.join(format!("{id}.png"));
@@ -726,7 +738,12 @@ impl Builds {
         };
         let dir = self.data.instance(&new_id);
         let zip_path = archive.join(format!("{id}.zip"));
-        unzip(&zip_path, &dir)?;
+        // Не распаковалось (кончилось место) — не оставлять половину сборки:
+        // архив цел, попробовать можно снова.
+        if let Err(e) = unzip(&zip_path, &dir) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
         let instance = Instance {
             id: new_id,
             ..meta.instance
@@ -1017,6 +1034,9 @@ pub fn slug(name: &str) -> String {
     let slug = slug.trim_end_matches('-').to_string();
     if slug.is_empty() {
         "build".into()
+    } else if !crate::mrpack::windows_name_ok(&slug) {
+        // Папку «nul» или «con» Windows не создаст: это имена устройств.
+        format!("{slug}-build")
     } else {
         slug
     }
@@ -1054,7 +1074,70 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Даты файлов внутри архива сборки. Сам zip хранит их с точностью до двух
+/// секунд, а по точной дате лаунчер узнаёт, что мод и снапшот не менялись.
+const DATES: &str = ".majorlauncher-dates.json";
+
+type Dates = BTreeMap<String, u64>;
+
+/// Упаковать папку (копия мира для игрока).
 pub(crate) fn zip_dir(dir: &Path, out: &Path) -> Result<()> {
+    pack(dir, out, None)
+}
+
+/// Упаковать сборку в архив и убедиться, что из него всё читается: после
+/// этого её папка удаляется.
+fn zip_build(dir: &Path, out: &Path) -> Result<()> {
+    pack(dir, out, Some(Dates::new()))?;
+    let packed = read_zip(out)?;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).at(&d)? {
+            let entry = entry.at(&d)?;
+            let path = entry.path();
+            if entry.file_type().at(&path)?.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let size = entry.metadata().at(&path)?.len();
+            if packed.get(&inside_name(dir, &path)) != Some(&size) {
+                return Err(Error::Other(format!(
+                    "файл {} не попал в архив целиком — сборка осталась на месте",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Прочитать архив целиком (заодно сверяются контрольные суммы): имя → размер.
+fn read_zip(path: &Path) -> Result<HashMap<String, u64>> {
+    let zip_err = |source| Error::Zip {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = std::fs::File::open(path).at(path)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(zip_err)?;
+    let mut out = HashMap::new();
+    for i in 0..zip.len() {
+        let mut e = zip.by_index(i).map_err(zip_err)?;
+        let read = std::io::copy(&mut e, &mut std::io::sink()).at(path)?;
+        out.insert(e.name().to_string(), read);
+    }
+    Ok(out)
+}
+
+/// Имя файла внутри архива: путь от папки сборки, через «/».
+fn inside_name(dir: &Path, path: &Path) -> String {
+    path.strip_prefix(dir)
+        .expect("путь внутри папки сборки")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `dates` — записать в архив ещё и точные даты файлов.
+fn pack(dir: &Path, out: &Path, mut dates: Option<Dates>) -> Result<()> {
     let file = std::fs::File::create(out).at(out)?;
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
@@ -1066,25 +1149,40 @@ pub(crate) fn zip_dir(dir: &Path, out: &Path) -> Result<()> {
     };
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        for entry in std::fs::read_dir(&d).at(&d)?.flatten() {
+        // Не прочиталось имя — ошибка, а не молча пропущенный файл.
+        for entry in std::fs::read_dir(&d).at(&d)? {
+            let entry = entry.at(&d)?;
             let path = entry.path();
-            let rel = path
-                .strip_prefix(dir)
-                .expect("путь внутри папки сборки")
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = inside_name(dir, &path);
             if entry.file_type().at(&path)?.is_dir() {
                 zip.add_directory(format!("{rel}/"), options)
                     .map_err(zip_err)?;
                 stack.push(path);
             } else {
-                zip.start_file(rel, options).map_err(zip_err)?;
                 let mut src = std::fs::File::open(&path).at(&path)?;
+                if let Some(dates) = &mut dates
+                    && let Some(t) = src
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .and_then(|d| u64::try_from(d.as_nanos()).ok())
+                {
+                    dates.insert(rel.clone(), t);
+                }
+                zip.start_file(rel, options).map_err(zip_err)?;
                 std::io::copy(&mut src, &mut zip).at(&path)?;
             }
         }
     }
-    zip.finish().map_err(zip_err)?.flush().at(out)
+    if let Some(dates) = &dates {
+        zip.start_file(DATES, options).map_err(zip_err)?;
+        let text = serde_json::to_vec(dates).expect("даты сериализуются");
+        zip.write_all(&text).at(out)?;
+    }
+    let mut file = zip.finish().map_err(zip_err)?;
+    file.flush().at(out)?;
+    file.sync_all().at(out)
 }
 
 fn unzip(zip_path: &Path, to: &Path) -> Result<()> {
@@ -1094,9 +1192,19 @@ fn unzip(zip_path: &Path, to: &Path) -> Result<()> {
         source,
     };
     let mut archive = zip::ZipArchive::new(file).map_err(zip_err)?;
+    // Архивы, сделанные до 1.0.1, дат не хранят.
+    let dates: Dates = archive
+        .by_name(DATES)
+        .ok()
+        .and_then(|e| serde_json::from_reader(e).ok())
+        .unwrap_or_default();
     std::fs::create_dir_all(to).at(to)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(zip_err)?;
+        if entry.name() == DATES {
+            continue;
+        }
+        let modified = dates.get(entry.name()).copied();
         // enclosed_name защищает от путей вида «../../» внутри архива.
         let Some(rel) = entry.enclosed_name() else {
             continue;
@@ -1111,6 +1219,10 @@ fn unzip(zip_path: &Path, to: &Path) -> Result<()> {
         }
         let mut target = std::fs::File::create(&out).at(&out)?;
         std::io::copy(&mut entry, &mut target).at(&out)?;
+        if let Some(t) = modified {
+            // Не вышло — файл на месте, просто с новой датой.
+            let _ = target.set_modified(UNIX_EPOCH + std::time::Duration::from_nanos(t));
+        }
     }
     Ok(())
 }
@@ -1144,6 +1256,14 @@ mod tests {
         assert_eq!(slug("Техно 1.20.1"), "tehno-1-20-1");
         assert_eq!(slug("   !!!   "), "build");
         assert_eq!(slug("Ёжик"), "ezhik");
+        // Имена устройств Windows папкой не станут.
+        let (_d, b) = builds();
+        for name in ["Nul", "Con", "COM1"] {
+            let i = b
+                .create(name, "1.21.1", LoaderChoice::default(), None)
+                .unwrap();
+            assert!(b.data.instance(&i.id).join(META).is_file(), "{name}");
+        }
     }
 
     #[test]
@@ -1266,7 +1386,13 @@ mod tests {
             .unwrap();
         let saves = b.data.instance(&a.id).join("saves").join("Мир");
         std::fs::create_dir_all(&saves).unwrap();
-        std::fs::write(saves.join("level.dat"), vec![7u8; 4096]).unwrap();
+        let level = saves.join("level.dat");
+        std::fs::write(&level, vec![7u8; 4096]).unwrap();
+        // Точная дата, не кратная двум секундам: zip сам такую не сохранит.
+        let date = UNIX_EPOCH + std::time::Duration::from_nanos(1_790_000_001_234_567_800);
+        let f = std::fs::File::options().write(true).open(&level).unwrap();
+        f.set_modified(date).unwrap();
+        drop(f);
 
         b.archive(&a.id).unwrap();
         let list = b.list().unwrap();
@@ -1283,8 +1409,34 @@ mod tests {
             .join("saves")
             .join("Мир")
             .join("level.dat");
-        assert_eq!(std::fs::read(level).unwrap(), vec![7u8; 4096]);
+        assert_eq!(std::fs::read(&level).unwrap(), vec![7u8; 4096]);
+        let modified = std::fs::metadata(&level).unwrap().modified().unwrap();
+        assert_eq!(modified, date, "дата та же до наносекунд");
+        assert!(!b.data.instance(&back.id).join(DATES).exists());
         assert_eq!(b.list().unwrap()[0].state, State::Active);
+    }
+
+    /// Испорченный архив: сборка наполовину не появляется, архив остаётся.
+    #[test]
+    fn broken_archive_leaves_no_half_build() {
+        let (_d, b) = builds();
+        let a = b
+            .create("Архив", "1.12.2", LoaderChoice::default(), None)
+            .unwrap();
+        let big: Vec<u8> = (0..200_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        std::fs::write(b.data.instance(&a.id).join("world.bin"), big).unwrap();
+        b.archive(&a.id).unwrap();
+        let zip = b.data.archive().join(format!("{}.zip", a.id));
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let middle = bytes.len() / 2;
+        for x in &mut bytes[middle..middle + 64] {
+            *x ^= 0x5a;
+        }
+        std::fs::write(&zip, bytes).unwrap();
+        assert!(read_zip(&zip).is_err(), "проверка видит порчу");
+        assert!(b.unarchive(&a.id).is_err());
+        assert!(!b.data.instance(&a.id).exists());
+        assert!(zip.exists());
     }
 
     /// Одно испорченное описание не прячет остальные сборки.

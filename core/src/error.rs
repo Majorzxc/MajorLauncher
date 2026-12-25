@@ -111,6 +111,14 @@ impl Error {
         matches!(self, Error::Network { .. })
     }
 
+    /// Сервер сейчас недоступен: нет связи, сбой у него самого или просьба
+    /// подождать. Стоит взять сохранённое и попробовать позже.
+    pub fn is_down(&self) -> bool {
+        self.is_network()
+            || matches!(self, Error::HttpStatus { status, .. }
+                if *status >= 500 || matches!(status, 408 | 429))
+    }
+
     /// Ely.by сейчас не ответил по делу: нет связи или сбой у него самого.
     pub fn is_ely_down(&self) -> bool {
         self.is_network() || matches!(self, Error::ElyUnavailable(_))
