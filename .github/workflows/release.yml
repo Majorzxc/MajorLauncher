@@ -108,6 +108,12 @@ jobs:
         working-directory: app
         run: npx tauri bundle --bundles nsis
 
+      # Обновление 1.0.1 встало мимо прежней папки — второй копией. Ставим
+      # по-настоящему, как у игрока: такой выпуск больше не должен выйти.
+      - name: Установщик — обновление ложится в прежнюю папку
+        shell: pwsh
+        run: ./scripts/check-installer.ps1 "target/release/bundle/nsis/MajorLauncher_${env:VERSION}_x64-setup.exe"
+
       # `tauri bundle` вписывает в exe тип установщика — уже после подписи, и
       # подпись от этого портится. Такой выпуск не должен выйти: прежде чем
       # включать SignPath, подпись лаунчера надо перенести внутрь сборки
