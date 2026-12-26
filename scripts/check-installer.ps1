@@ -82,10 +82,11 @@ try {
     } {
       if (-not (Test-Real $own)) { "новая версия не в прежней папке" }
       if (Test-Path $default) { "вторая копия осталась" }
-      # Сравниваем хвост пути, а не весь: на серверах GitHub временная папка записана
-      # коротким именем (RUNNER~1), а в ярлыке Windows хранит длинное.
+      # WScript читает ярлык не в Юникоде: на английской Windows (серверы GitHub)
+      # «Свои игры» превращаются в «???? ????». Ещё там временная папка записана
+      # коротким именем (RUNNER~1). Поэтому сверяем только середину и хвост пути.
       $target = $shell.CreateShortcut($link).TargetPath
-      if (-not $target.EndsWith("\Свои игры\MajorLauncher\majorlauncher.exe") -or -not (Test-Path $target)) { "ярлык ведёт не туда: «$target»" }
+      if ($target -notlike "*\ml-installer-check\*\MajorLauncher\majorlauncher.exe") { "ярлык ведёт не туда: «$target»" }
     }
 
     Invoke-Case "$mode старую папку удалили вручную" $mode, "/UPDATE" {
