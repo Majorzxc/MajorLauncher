@@ -82,7 +82,10 @@ try {
     } {
       if (-not (Test-Real $own)) { "новая версия не в прежней папке" }
       if (Test-Path $default) { "вторая копия осталась" }
-      if ($shell.CreateShortcut($link).TargetPath -ne "$own\majorlauncher.exe") { "ярлык ведёт на удалённую копию" }
+      # Сравниваем хвост пути, а не весь: на серверах GitHub временная папка записана
+      # коротким именем (RUNNER~1), а в ярлыке Windows хранит длинное.
+      $target = $shell.CreateShortcut($link).TargetPath
+      if (-not $target.EndsWith("\Свои игры\MajorLauncher\majorlauncher.exe") -or -not (Test-Path $target)) { "ярлык ведёт не туда: «$target»" }
     }
 
     Invoke-Case "$mode старую папку удалили вручную" $mode, "/UPDATE" {
