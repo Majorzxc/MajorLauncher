@@ -30,6 +30,7 @@ use crate::error::{Error, Result};
 use crate::mods::Action;
 
 mod crash;
+mod quilt;
 
 use crash::{Blame, Block, Owner, Reader, Throwable, blame, owner_of_class};
 
@@ -399,6 +400,16 @@ impl Analyzer {
             if let Some((weak, f)) = self.cause(&evidence, hint.as_deref(), index) {
                 found.push(((1, 0), weak, f));
             }
+        }
+        // Quilt остановился из-за модов: до самой игры дело не дошло, и его
+        // собственный отчёт точнее всего остального.
+        let quilt = report.map_or_else(Vec::new, |r| quilt::findings(&r.text, index));
+        if crash && !quilt.is_empty() {
+            found = quilt
+                .into_iter()
+                .enumerate()
+                .map(|(i, f)| ((0, i), false, f))
+                .collect();
         }
         found.sort_by_key(|(rank, _, _)| *rank);
         if found.iter().any(|(_, weak, _)| !weak) {
@@ -1545,7 +1556,9 @@ static REPORT_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"crash report with UUID ([0-9a-f-]{36})").expect("шаблон номера отчёта")
 });
 static REPORT_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^crash-(\d{4}-\d\d-\d\d)_(\d\d)\.(\d\d)\.(\d\d)-").expect("шаблон имени отчёта")
+    // У Quilt после секунд ещё доли: `crash-…_22.34.59.8610-quilt_loader.txt`.
+    Regex::new(r"^crash-(\d{4}-\d\d-\d\d)_(\d\d)\.(\d\d)\.(\d\d)(?:\.\d+)?-")
+        .expect("шаблон имени отчёта")
 });
 
 /// Отчёт о падении к этому логу: по номеру из лога, по имени файла в нём или

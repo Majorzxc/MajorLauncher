@@ -141,10 +141,8 @@ fn read_index(pack: &Path) -> Result<(Index, PackInfo)> {
         (Loader::NeoForge, Some(v.clone()))
     } else if let Some(v) = index.dependencies.get("forge") {
         (Loader::Forge, Some(v.clone()))
-    } else if index.dependencies.contains_key("quilt-loader") {
-        return Err(Error::Other(
-            "сборка на Quilt — его лаунчер пока не ставит (будет позже)".into(),
-        ));
+    } else if let Some(v) = index.dependencies.get("quilt-loader") {
+        (Loader::Quilt, Some(v.clone()))
     } else {
         (Loader::Vanilla, None)
     };
@@ -612,7 +610,9 @@ mod tests {
             r#"{"formatVersion":1,"game":"minecraft","name":"Q","files":[],"dependencies":{"minecraft":"1.21.1","quilt-loader":"0.26"}}"#,
             &[],
         );
-        assert!(inspect(&quilt).is_err());
+        let info = inspect(&quilt).unwrap();
+        assert_eq!(info.loader, Loader::Quilt);
+        assert_eq!(info.loader_version.as_deref(), Some("0.26"));
     }
 }
 

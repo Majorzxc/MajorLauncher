@@ -156,11 +156,12 @@ fn last_game_log(data: &DataDir) -> Option<(String, String)> {
         .iter()
         .filter(|e| e.state == State::Active)
         .max_by_key(|e| e.instance.last_played.unwrap_or(0))?;
-    let path = data
-        .instance(&last.instance.id)
-        .join("logs")
-        .join("latest.log");
-    let bytes = std::fs::read(path).ok()?;
+    // У версий до 1.6 папка игры — `.minecraft` внутри сборки, а своего лога
+    // у игры до 1.7 нет: пишет только Forge.
+    let home = crate::launch::home_dir(data, &last.instance);
+    let bytes = ["logs/latest.log", "ForgeModLoader-client-0.log"]
+        .iter()
+        .find_map(|f| std::fs::read(home.join(f)).ok())?;
     let text = String::from_utf8_lossy(&bytes);
     let tail = match text.len().checked_sub(GAME_LOG_LIMIT) {
         Some(cut) => {
@@ -292,6 +293,25 @@ mod tests {
         assert_eq!(config.downloads.proxy, proxy, "сами настройки не тронуты");
         assert_eq!(split_login("http://10.0.0.5:3128"), None);
         assert_eq!(split_login(""), None);
+    }
+
+    /// У версий до 1.6 папка игры и имя лога другие.
+    #[test]
+    fn old_versions_have_their_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let build = Builds::new(data.clone())
+            .create("Старая", "1.5.2", Default::default(), None)
+            .unwrap();
+        assert!(last_game_log(&data).is_none());
+        let home = data.instance(&build.id).join(".minecraft");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("ForgeModLoader-client-0.log"), "FML 5.2").unwrap();
+        let (name, text) = last_game_log(&data).unwrap();
+        assert_eq!(
+            (name, text),
+            (format!("game-{}.log", build.id), "FML 5.2".into())
+        );
     }
 
     #[test]

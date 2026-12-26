@@ -418,7 +418,7 @@ pub(crate) fn links(path: &Path) -> Option<u32> {
 
 /// Один и тот же файл на диске (у жёстких ссылок он общий) и сколько у него имён.
 #[cfg(windows)]
-fn identity(file: &std::fs::File) -> Option<((u32, u64), u32)> {
+pub(crate) fn identity(file: &std::fs::File) -> Option<((u32, u64), u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -434,7 +434,7 @@ fn identity(file: &std::fs::File) -> Option<((u32, u64), u32)> {
 }
 
 #[cfg(not(windows))]
-fn identity(_: &std::fs::File) -> Option<((u32, u64), u32)> {
+pub(crate) fn identity(_: &std::fs::File) -> Option<((u32, u64), u32)> {
     None
 }
 

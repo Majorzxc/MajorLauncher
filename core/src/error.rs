@@ -17,6 +17,9 @@ pub enum Error {
     #[error("сервер ответил {status} на запрос {url}")]
     HttpStatus { url: String, status: u16 },
 
+    #[error("файл по адресу {0} слишком большой")]
+    TooBig(String),
+
     #[error("файл {path} повреждён: ожидался хеш {expected}, получен {actual}")]
     HashMismatch {
         path: PathBuf,

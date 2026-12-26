@@ -50,6 +50,11 @@ pub fn inspect(path: &Path) -> DirCheck {
             "Папка внутри OneDrive: синхронизация портит файлы игры во время записи. Лучше выбрать папку вне OneDrive.".into(),
         );
     }
+    if let Some(fs) = imp::file_system(path).filter(|fs| no_links(fs)) {
+        warnings.push(format!(
+            "Диск в формате {fs}: на нём один файл нельзя положить в несколько сборок сразу, поэтому моды и снапшоты займут намного больше места. Лучше выбрать диск в формате NTFS."
+        ));
+    }
     let free_bytes = free_space(path);
     if free_bytes.is_some_and(|f| f < LOW_SPACE) {
         warnings.push("На диске меньше 5 ГБ свободного места: одна сборка с модами может занимать несколько гигабайт.".into());
@@ -62,6 +67,11 @@ pub fn inspect(path: &Path) -> DirCheck {
         writable: can_write(path),
         warnings,
     }
+}
+
+/// Файловые системы без жёстких ссылок: флешки и часть внешних дисков.
+fn no_links(fs: &str) -> bool {
+    ["exfat", "fat32", "fat"].contains(&fs.to_lowercase().as_str())
 }
 
 /// В папке уже лежат данные MajorLauncher.
@@ -225,6 +235,15 @@ mod imp {
     }
 
     pub fn volume_serial(path: &Path) -> Option<u32> {
+        volume(path).map(|v| v.0)
+    }
+
+    /// Формат диска: `NTFS`, `exFAT`, `FAT32`.
+    pub fn file_system(path: &Path) -> Option<String> {
+        volume(path).map(|v| v.1)
+    }
+
+    fn volume(path: &Path) -> Option<(u32, String)> {
         let p = wide(path.as_os_str());
         let mut root = [0u16; 512];
         // SAFETY: строка заканчивается нулём, длина буфера передана верно.
@@ -235,18 +254,19 @@ mod imp {
         let by_letter = super::split_drive(path)
             .map(|(letter, _)| wide(std::ffi::OsStr::new(&format!("{letter}:\\"))));
         found
-            .then(|| serial_of(&root))
+            .then(|| info(&root))
             .flatten()
-            .or_else(|| serial_of(by_letter.as_deref()?))
+            .or_else(|| info(by_letter.as_deref()?))
     }
 
-    /// Номер тома по его корню (строка с нулём на конце).
-    fn serial_of(root: &[u16]) -> Option<u32> {
+    /// Номер и формат тома по его корню (строка с нулём на конце).
+    fn info(root: &[u16]) -> Option<(u32, String)> {
         let mut serial = 0u32;
-        // SAFETY: строка заканчивается нулём, ненужные выходные параметры —
-        // нулевые указатели, это разрешено. Ошибка «нет диска в устройстве» —
-        // без системного окна.
-        unsafe {
+        let mut fs = [0u16; 64];
+        // SAFETY: строка заканчивается нулём, длина буфера передана верно,
+        // ненужные выходные параметры — нулевые указатели, это разрешено.
+        // Ошибка «нет диска в устройстве» — без системного окна.
+        let ok = unsafe {
             let mut old = 0;
             SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old);
             let ok = GetVolumeInformationW(
@@ -256,12 +276,14 @@ mod imp {
                 &mut serial,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
+                fs.as_mut_ptr(),
+                fs.len() as u32,
             ) != 0;
             SetThreadErrorMode(old, std::ptr::null_mut());
-            ok.then_some(serial)
-        }
+            ok
+        };
+        let end = fs.iter().position(|c| *c == 0).unwrap_or(fs.len());
+        ok.then(|| (serial, String::from_utf16_lossy(&fs[..end])))
     }
 
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -292,6 +314,10 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn file_system(_: &std::path::Path) -> Option<String> {
+        None
+    }
+
     pub fn free_space(_: &std::path::Path) -> Option<u64> {
         None
     }
@@ -372,6 +398,18 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn disk_format() {
+        assert!(no_links("exFAT") && no_links("FAT32") && !no_links("NTFS") && !no_links("ReFS"));
+        let system = imp::file_system(Path::new("C:\\")).unwrap();
+        assert!(!system.is_empty());
+        // Папки ещё нет — формат диска всё равно известен.
+        assert_eq!(
+            imp::file_system(Path::new("C:\\нет такой\\папки")).as_deref(),
+            Some(system.as_str())
+        );
+    }
+
     #[test]
     fn free_space_and_suggestion() {
         assert!(free_space(Path::new("C:\\")).is_some_and(|f| f > 0));

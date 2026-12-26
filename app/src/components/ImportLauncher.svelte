@@ -55,7 +55,6 @@
   api.versions(true).then((v) => (versions = v)).catch(() => {});
 
   async function choose(f: ImportFound) {
-    if (f.problem) return;
     chosen = f;
     name = f.name;
     version = f.version;
@@ -130,7 +129,7 @@
       <ul class="found">
         {#each list as f (f.path + f.name)}
           <li>
-            <button class="row" disabled={!!f.problem} onclick={() => choose(f)}>
+            <button class="row" onclick={() => choose(f)}>
               <span class="grow">
                 <b>{f.name}</b>
                 <span class="muted small">
@@ -139,7 +138,7 @@
                 </span>
               </span>
               <span class="muted small">{mods(f.mods)}{f.worlds ? ` · ${worldsText(f)}` : ""}</span>
-              {#if f.problem}<span class="bad small">{f.problem}</span>{:else}<Icon name="chevron-right" size={18} />{/if}
+              <Icon name="chevron-right" size={18} />
             </button>
           </li>
         {/each}

@@ -319,7 +319,7 @@ fn scan_zip<R: Read + std::io::Seek>(
         if malware.is_some() {
             return;
         }
-        let Ok(mut entry) = zip.by_index(i) else {
+        let Ok(entry) = zip.by_index(i) else {
             continue;
         };
         let name = entry.name().to_string();
@@ -340,7 +340,7 @@ fn scan_zip<R: Read + std::io::Seek>(
             continue;
         }
         let mut bytes = Vec::with_capacity(entry.size() as usize);
-        if entry.read_to_end(&mut bytes).is_err() {
+        if !crate::malware::read_limited(entry, &mut bytes) {
             continue;
         }
         let place = if inside.is_empty() {

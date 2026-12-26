@@ -100,14 +100,13 @@ pub async fn prepare(
         }
         other => other,
     };
-    let jvm_args = instance
-        .settings
-        .jvm_args
-        .as_deref()
-        .unwrap_or(&game.jvm_args)
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let jvm_args = launch::split_args(
+        instance
+            .settings
+            .jvm_args
+            .as_deref()
+            .unwrap_or(&game.jvm_args),
+    );
     let opts = LaunchOptions {
         game_dir: launch::home_dir(data, instance),
         memory_mb: memory_mb(instance, game),
@@ -305,6 +304,9 @@ pub fn backup_worlds(game_dir: &Path, worlds: &[RiskyWorld]) -> Result<()> {
     Ok(())
 }
 
+const LOADER_ERROR: &str =
+    "Загрузчик показал ошибку — прочитайте и закройте его окно, лаунчер разберёт причину";
+
 /// Что игра делает, пока её окна ещё нет, — по строке её вывода. Fabric,
 /// Quilt, Forge, NeoForge и сама игра пишут узнаваемые строки; номер — порядок
 /// этапа: окно показывает только шаги вперёд (строки разных загрузчиков
@@ -314,6 +316,13 @@ pub fn loading_stage(line: &str) -> Option<(u8, String)> {
         return Some((2, format!("Загрузка модов: {n}")));
     }
     const STAGES: &[(&str, u8, &str)] = &[
+        // Окно ошибки Quilt показывает отдельный процесс, по заголовку его не
+        // найти — узнаём по выводу.
+        (
+            "Crashed! The full crash report has been saved",
+            100,
+            LOADER_ERROR,
+        ),
         // Fabric и Quilt: «Loading Minecraft 1.21.10 with Fabric Loader 0.19.5».
         (" with Fabric Loader", 1, "Запуск Fabric"),
         (" with Quilt Loader", 1, "Запуск Quilt"),
@@ -638,10 +647,7 @@ impl Game {
                 && stage < 100
             {
                 stage = 100;
-                on_stage(
-                    "Загрузчик показал ошибку — прочитайте и закройте его окно, лаунчер разберёт причину"
-                        .into(),
-                );
+                on_stage(LOADER_ERROR.into());
             }
             if let Some(title) = title
                 && !title.starts_with("Fabric Loader")
@@ -763,6 +769,12 @@ mod tests {
     fn loading_stages_from_game_output() {
         // Настоящие строки из логов сборок автора и тестовой NeoForge.
         let stage = |l: &str| loading_stage(l).map(|(_, t)| t);
+        assert_eq!(
+            loading_stage(
+                "[22:34:59] [main/ERROR]: Crashed! The full crash report has been saved to I:\\x.txt"
+            ),
+            Some((100, LOADER_ERROR.to_string()))
+        );
         assert_eq!(
             stage("[13:54:23] [main/INFO]: Loading Minecraft 1.21.10 with Fabric Loader 0.19.5")
                 .as_deref(),

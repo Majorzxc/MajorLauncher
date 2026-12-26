@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Конфигурация артефакта «installer» в SignPath: установщик NSIS. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
   <zip-file>
-    <pe-file path="MajorLauncher_*_x64-setup.exe" product-name="MajorLauncher" max-matches="1">
+    <pe-file path="MajorLauncher_${version}_x64-setup.exe" product-name="MajorLauncher" product-version="${version}" max-matches="1">
       <authenticode-sign />
     </pe-file>
   </zip-file>

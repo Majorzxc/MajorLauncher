@@ -77,6 +77,8 @@ const FATAL: &[&str] = &[
     "Missing or unsupported mandatory dependencies",
     "Unsupported installed optional dependencies",
     "Failed to start FML",
+    "Crashed! The full crash report has been saved",
+    "Quilt Loader: Failed to load",
     "Loading errors encountered",
     "A fatal error has been detected by the Java Runtime Environment",
     "Exception in thread \"main\"",
@@ -339,6 +341,7 @@ const GAME: &[&str] = &[
     "net.neoforged.",
     "net.minecraftforge.",
     "net.fabricmc.loader.",
+    "org.quiltmc.loader.",
 ];
 
 /// Чей это класс.
@@ -357,7 +360,10 @@ pub(super) fn owner_of_class(class: &str, index: &ModIndex) -> Owner {
     }
     // Fabric API собран из вложенных модулей — своих пакетов у него нет.
     if class.starts_with("net.fabricmc.fabric.") {
-        return match index.known("fabric-api") {
+        let api = index
+            .known("fabric-api")
+            .or_else(|| index.known("quilted_fabric_api"));
+        return match api {
             Some(id) => Owner::Mod(id),
             None => Owner::Nobody,
         };

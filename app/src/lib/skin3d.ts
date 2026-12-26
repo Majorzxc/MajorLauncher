@@ -5,7 +5,9 @@
 // рисуется на холсте 2D аффинным преобразованием, грани — от дальних к
 // ближним. Анимации стояния, ходьбы, бега и полёта — как в игре.
 
-export type Pose = "idle" | "walk" | "run" | "fly";
+/// «still» — стоит не шевелясь: так на модели рисуют.
+export type Pose = "still" | "idle" | "walk" | "run" | "fly";
+export type PartId = "head" | "body" | "rArm" | "lArm" | "rLeg" | "lLeg";
 
 type V3 = [number, number, number];
 type Face = {
@@ -15,7 +17,13 @@ type Face = {
   /// Прямоугольник текстуры.
   uv: [number, number, number, number];
   tex: "skin" | "cape";
+  /// Часть тела, внешний ли это слой и сторона: 0 — сверху, 1 — снизу,
+  /// 2 — спереди, 3 — сзади, 4 — справа, 5 — слева (для редактора).
+  part?: PartId;
+  outer?: boolean;
+  side?: number;
 };
+export type SkinFace = Face & { part: PartId; outer: boolean; side: number };
 
 /// Шесть граней коробки по развёртке Minecraft: (u, v) — угол развёртки,
 /// w×h×d — размер в пикселях текстуры, min/max — координаты в модели
@@ -86,7 +94,18 @@ function parts(slim: boolean, modern: boolean): Record<string, Part> {
     out.rLeg.faces.push(...box(0, 32, 4, 12, 4, ...grow(...rLeg, 0.25)));
     out.lLeg.faces.push(...box(0, 48, 4, 12, 4, ...grow(...lLeg, 0.25)));
   }
+  for (const [name, part] of Object.entries(out))
+    part.faces.forEach((f, i) => {
+      f.part = name as PartId;
+      f.outer = i >= 6;
+      f.side = i % 6;
+    });
   return out;
+}
+
+/// Все грани скина 64×64 — развёртка для редактора.
+export function skinFaces(slim: boolean): SkinFace[] {
+  return Object.values(parts(slim, true)).flatMap((p) => p.faces) as SkinFace[];
 }
 
 /// Плащ 10×16×1 за спиной; снаружи (к −z) — лицевая сторона развёртки.
@@ -115,6 +134,12 @@ type Angles = { x: number; y?: number; z?: number };
 /// Яркость граней: свет сверху-спереди; 6 ступеней — заранее затемнённые
 /// копии текстуры (затемнять каждую грань при рисовании дороже).
 const SHADES = [0.55, 0.65, 0.75, 0.85, 0.93, 1];
+/// Грань на экране: углы, сама грань, яркость и глубина.
+type Drawn = { pts: [number, number, number][]; face: Face; shade: number; depth: number };
+
+/// Рисование на модели: куда попала мышь. `start` — нажали, `end` — отпустили.
+export type Paint = (at: [number, number] | null, phase: "start" | "move" | "end" | "hover") => void;
+
 const LIGHT: V3 = (() => {
   const v: V3 = [0.35, 0.8, 0.5];
   const n = Math.hypot(...v);
@@ -153,33 +178,61 @@ export class Skin3D {
   private start = performance.now();
   private drag: { x: number; y: number; yaw: number; pitch: number } | null = null;
   private off: (() => void)[] = [];
+  /// Что нарисовано в последнем кадре, от дальних к ближним.
+  private drawn: Drawn[] = [];
+  /// Неподвижную модель без изменений заново не рисуем.
+  private stale = true;
+  private paint: Paint | null = null;
+  private painting = false;
+  /// Слой, на котором рисуют: по другому мышь проходит насквозь.
+  private target: "base" | "outer" = "base";
+  private hover: [number, number] | null = null;
+  private hidden: { parts: Set<PartId>; outer: boolean } = { parts: new Set(), outer: false };
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
     const down = (e: PointerEvent) => {
+      // В редакторе левая кнопка по модели рисует, мимо неё или правая — вертит.
+      const at = this.paint && e.button === 0 ? this.pick(e.clientX, e.clientY) : null;
+      if (at) {
+        this.painting = true;
+        canvas.setPointerCapture(e.pointerId);
+        this.paint!(at, "start");
+        return;
+      }
       this.drag = { x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch };
       canvas.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
-      if (!this.drag) return;
+      if (this.painting) return this.paint?.(this.pick(e.clientX, e.clientY), "move");
+      if (!this.drag) return this.paint?.(this.pick(e.clientX, e.clientY), "hover");
+      this.stale = true;
       this.yaw = this.drag.yaw + (e.clientX - this.drag.x) * 0.012;
       this.pitch = Math.max(-0.9, Math.min(0.9, this.drag.pitch + (e.clientY - this.drag.y) * 0.008));
     };
-    const up = () => (this.drag = null);
+    const up = () => {
+      if (this.painting) this.paint?.(null, "end");
+      this.painting = false;
+      this.drag = null;
+    };
+    const leave = () => this.paint?.(null, "hover");
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
+      this.stale = true;
       this.zoom = Math.max(0.6, Math.min(2.2, this.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
     };
     canvas.addEventListener("pointerdown", down);
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
+    canvas.addEventListener("pointerleave", leave);
     canvas.addEventListener("wheel", wheel, { passive: false });
     this.off.push(() => {
       canvas.removeEventListener("pointerdown", down);
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up);
       canvas.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("pointerleave", leave);
       canvas.removeEventListener("wheel", wheel);
     });
     const loop = () => {
@@ -192,15 +245,66 @@ export class Skin3D {
   setSkin(img: ImageData | null, slim: boolean) {
     this.skin = img ? shaded(img) : null;
     this.model = parts(slim, (img?.height ?? 64) >= 64);
+    this.stale = true;
+  }
+
+  /// Включить рисование: на каком слое и кому сообщать.
+  setPaint(paint: Paint | null, target: "base" | "outer") {
+    this.paint = paint;
+    this.target = target;
+    this.stale = true;
+  }
+
+  /// Подсветить пиксель развёртки.
+  setHover(at: [number, number] | null) {
+    if (at?.join() === this.hover?.join()) return;
+    this.hover = at;
+    this.stale = true;
+  }
+
+  /// Спрятать части тела или весь внешний слой: под ними тоже рисуют.
+  setHidden(list: PartId[], outer: boolean) {
+    this.hidden = { parts: new Set(list), outer };
+    this.stale = true;
+  }
+
+  /// Повернуть модель: 0 — лицом, π — спиной.
+  turn(yaw: number, pitch = 0.12) {
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.stale = true;
+  }
+
+  /// Пиксель развёртки под точкой окна — на ближайшей к нам грани.
+  private pick(clientX: number, clientY: number): [number, number] | null {
+    const r = this.canvas.getBoundingClientRect();
+    const x = ((clientX - r.left) * this.canvas.width) / r.width;
+    const y = ((clientY - r.top) * this.canvas.height) / r.height;
+    for (let i = this.drawn.length - 1; i >= 0; i--) {
+      const { pts, face } = this.drawn[i];
+      if (face.tex !== "skin" || face.outer !== (this.target === "outer")) continue;
+      const [a, b, c] = pts;
+      const [ux, uy, vx, vy] = [b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]];
+      const det = ux * vy - uy * vx;
+      if (Math.abs(det) < 1e-6) continue;
+      const s = ((x - a[0]) * vy - (y - a[1]) * vx) / det;
+      const t = ((y - a[1]) * ux - (x - a[0]) * uy) / det;
+      if (s < 0 || t < 0 || s >= 1 || t >= 1) continue;
+      const [u, v, w, h] = face.uv;
+      return [u + Math.floor(s * w), v + Math.floor(t * h)];
+    }
+    return null;
   }
 
   setCape(img: ImageData | null) {
     this.cape = img ? shaded(img) : null;
     this.capeScale = img ? img.width / 64 : 1;
+    this.stale = true;
   }
 
   setPose(p: Pose) {
     this.pose = p;
+    this.stale = true;
   }
 
   dispose() {
@@ -212,6 +316,8 @@ export class Skin3D {
   private angles(t: number): { parts: Record<string, Angles>; lift: number; tilt: number; cape: number } {
     const s = (k: number) => Math.sin(t * k);
     switch (this.pose) {
+      case "still":
+        return { parts: {}, lift: 0, tilt: 0, cape: 0.1 };
       case "idle":
         return {
           parts: {
@@ -277,7 +383,10 @@ export class Skin3D {
     if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
       canvas.width = Math.round(cw * dpr);
       canvas.height = Math.round(ch * dpr);
+      this.stale = true;
     }
+    if (this.pose === "still" && !this.stale) return;
+    this.stale = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!this.skin) return;
@@ -302,7 +411,7 @@ export class Skin3D {
       return [q[0], q[1] + pose.lift - (this.pose === "fly" ? 10 : 0), q[2]];
     };
 
-    const list: { pts: [number, number, number][]; face: Face; shade: number; depth: number }[] = [];
+    const list: Drawn[] = [];
     const take = (name: string, part: Part, a: Angles | undefined) => {
       const tf = (p: V3): V3 => {
         let q = sub(p, part.pivot);
@@ -325,6 +434,8 @@ export class Skin3D {
       };
       for (const face of part.faces) {
         if (face.tex === "cape" && !this.cape) continue;
+        if (face.outer && this.hidden.outer) continue;
+        if (face.part && this.hidden.parts.has(face.part)) continue;
         const n = tn(face.normal);
         // Камера: нормаль после поворота камеры смотрит на нас — грань видна.
         const nc = rotX(rotY(n, this.yaw), this.pitch);
@@ -344,6 +455,7 @@ export class Skin3D {
     take("cape", this.capeModel, { x: pose.cape });
 
     list.sort((a, b) => a.depth - b.depth);
+    this.drawn = list;
     ctx.imageSmoothingEnabled = false;
     for (const { pts, face, shade } of list) {
       const tex = face.tex === "cape" ? this.cape![shade] : this.skin[shade];
@@ -354,6 +466,16 @@ export class Skin3D {
       // между гранями не светились щели.
       ctx.setTransform((p1[0] - p0[0]) / w, (p1[1] - p0[1]) / w, (p2[0] - p0[0]) / h, (p2[1] - p0[1]) / h, p0[0], p0[1]);
       ctx.drawImage(tex, u * k, v * k, w * k, h * k, -0.02, -0.02, w + 0.04, h + 0.04);
+      const at = this.hover;
+      if (at && face.tex === "skin" && at[0] >= u && at[0] < u + w && at[1] >= v && at[1] < v + h) {
+        // Две рамки — тёмная и светлая: видно на любом цвете.
+        ctx.lineWidth = 0.18;
+        ctx.strokeStyle = "#000";
+        ctx.strokeRect(at[0] - u, at[1] - v, 1, 1);
+        ctx.lineWidth = 0.08;
+        ctx.strokeStyle = "#fff";
+        ctx.strokeRect(at[0] - u, at[1] - v, 1, 1);
+      }
     }
   }
 }

@@ -4,6 +4,8 @@
   import { api, type NickSource, type Textures } from "../../lib/api";
   import { currentAccount } from "../../lib/accounts.svelte";
   import { loadCape, loadSkins, loadWorn, skins } from "../../lib/skins.svelte";
+  import { blank, starter } from "../../lib/skinedit";
+  import { dropDraft, editor, resume, start } from "../../lib/skineditor.svelte";
   import SkinLoaderBuilds from "./SkinLoaderBuilds.svelte";
   import { inTauri } from "../../lib/tauri";
   import { attempt, toast } from "../../lib/toast.svelte";
@@ -55,7 +57,17 @@
     await loadCape(acc.id);
   }
 
-  let adding = $state<null | "nick" | "url">(null);
+  let adding = $state<null | "nick" | "url" | "draw">(null);
+
+  function draw(from: "starter" | "blank", slim: boolean) {
+    // Начали новый — прежний черновик больше не нужен.
+    dropDraft();
+    start("Мой скин", from === "starter" ? starter(slim) : blank(slim), slim, null);
+  }
+
+  function goOn() {
+    if (!resume()) toast("Черновик не прочитался — начните новый рисунок", { error: true });
+  }
   let nick = $state("");
   let from = $state<NickSource>("mojang");
   let url = $state("");
@@ -175,6 +187,9 @@
 {/if}
 
 <div class="bar">
+  <button class="btn btn-sm" class:btn-primary={adding === "draw"} onclick={() => (adding = adding === "draw" ? null : "draw")}>
+    <Icon name="edit" size={16} />Нарисовать
+  </button>
   <button class="btn btn-sm" onclick={fromFile}><Icon name="folder" size={16} />Из файла</button>
   <button class="btn btn-sm" class:btn-primary={adding === "nick"} onclick={() => (adding = adding === "nick" ? null : "nick")}>
     <Icon name="user" size={16} />По нику
@@ -185,7 +200,29 @@
   <span class="muted small grow">Файлы скинов можно и просто перетащить в окно.</span>
 </div>
 
-{#if adding === "nick"}
+{#if editor.draft && adding !== "draw"}
+  <div class="add card">
+    <span class="grow">Есть незаконченный рисунок.</span>
+    <button class="btn btn-sm btn-quiet" onclick={dropDraft}>Удалить</button>
+    <button class="btn btn-sm btn-primary" onclick={goOn}><Icon name="edit" size={16} />Продолжить рисунок</button>
+  </div>
+{/if}
+
+{#if adding === "draw"}
+  <div class="add card">
+    <div class="grow-col">
+      <b>С чего начать</b>
+      <span class="muted small">
+        Или выберите любой скин и нажмите «Редактировать».{editor.draft ? " Прежний черновик заменится новым рисунком." : ""}
+      </span>
+    </div>
+    <div class="seg">
+      <button class="btn btn-sm btn-primary" onclick={() => draw("starter", false)}>Заготовка</button>
+      <button class="btn btn-sm" onclick={() => draw("starter", true)}>С тонкими руками</button>
+      <button class="btn btn-sm" onclick={() => draw("blank", false)}>Пустая фигура</button>
+    </div>
+  </div>
+{:else if adding === "nick"}
   <form class="add card" onsubmit={findNick}>
     <input class="input grow-in" placeholder="Ник игрока" bind:value={nick} maxlength="16" required />
     <div class="seg" role="radiogroup" aria-label="Где искать">

@@ -976,3 +976,133 @@ Suspected Mods:
         "Игра упала — возможно, из-за мода «Iris»"
     );
 }
+
+/// Настоящий отчёт Quilt 0.20.1 (проверка автора 25.12.2026), сокращён.
+const QUILT_OLD: &str = "---- Quilt Loader: Failed to load ----
+Date/Time: 2026/12/25 22:34:59.8689
+Quilt Loader Version: 0.20.1
+
+-- Error 1 --
+
+Sodium requires version [0.16.0, ∞) of fabricloader, which is missing!
+
+- <mods>/sodium.jar
+
+
+-- Error 2 --
+
+9 mods requires version [0.15.11, ∞) of fabricloader, which is missing!
+
+- <mods>/iris.jar
+- <mods>/sodium.jar!/META-INF/jars/fabric-resource-loader-v0-1.3.1.jar
+- <mods>/iris.jar!/META-INF/jars/fabric-resource-loader-v0-0.116.19.jar
+
+
+-- Error 4 --
+
+Unhandled solver error involving the following rules:
+Rule 3:
+Mandatory mod Sodium (sodium) v0.8.15+mc1.21.1
+
+
+-- Plugin State --
+
+Loaded Plugins (2):
+-- Mod Details --
+<mods>/a.jar:
+";
+
+fn quilt(errors: &str) -> Analysis {
+    let text = format!(
+        "---- Quilt Loader: Failed to load ----\nQuilt Loader Version: 0.30.2\n\n-- Error 1 --\n\n{errors}\n\n-- Plugin State --\n"
+    );
+    let r = CrashReport::parse("crash.txt", &text);
+    let mut a = Analyzer::new(Rules::builtin());
+    a.text("[22:37:06] [main/ERROR]: Crashed! The full crash report has been saved to x.txt");
+    assert!(a.crashed());
+    a.finish(true, Some(&r), &index())
+}
+
+#[test]
+fn old_quilt_is_one_clear_finding() {
+    let r = CrashReport::parse("crash.txt", QUILT_OLD);
+    let a = Analyzer::new(Rules::builtin()).finish(true, Some(&r), &index());
+    assert_eq!(a.critical.len(), 1, "{:?}", a.critical);
+    let f = &a.critical[0];
+    assert_eq!(f.rule, "quilt_loader");
+    assert_eq!(f.title, "Quilt 0.20.1 слишком старый для модов этой сборки");
+    assert!(
+        f.text.contains(
+            "нужен Fabric Loader 0.16.0 или новее, а Quilt 0.20.1 заменяет только более старый"
+        ),
+        "самое строгое условие: {}",
+        f.text
+    );
+    assert!(f.text.contains("«Sodium», «Iris»"), "{}", f.text);
+    assert_eq!(f.actions, [Action::Loader]);
+}
+
+#[test]
+fn quilt_messages_in_plain_words() {
+    let one = |errors: &str| {
+        let a = quilt(errors);
+        assert_eq!(a.critical.len(), 1, "{:?}", a.critical);
+        a.critical.into_iter().next().unwrap()
+    };
+    // Настоящий отчёт 0.30.2: копия файла рядом.
+    let f = one(
+        "Duplicate mandatory mod ids [sodium]\n- <mods>/sodium.jar\n- <mods>/sodium — копия.jar",
+    );
+    assert_eq!(f.title, "Мод «Sodium» лежит в сборке несколько раз");
+    assert!(f.text.contains("«sodium.jar», «sodium — копия.jar»"));
+
+    // Остальное — по исходникам Quilt Loader.
+    let f = one(
+        "Iris requires any version of cloth-config, which is missing!\n\nIris is loaded from <mods>/iris.jar",
+    );
+    assert_eq!(f.title, "Моду «Iris» нужен «cloth-config», а его нет");
+    assert_eq!(
+        f.actions,
+        [
+            Action::Search {
+                query: "cloth-config".into()
+            },
+            Action::Disable {
+                file: "iris.jar".into()
+            }
+        ]
+    );
+
+    let f = one(
+        "Iris requires version [0.8.0, ∞) of sodium, but only wrong versions are present:\n\n- version 0.6.0 from <mods>/sodium.jar\n\nIris is loaded from <mods>/iris.jar",
+    );
+    assert_eq!(f.title, "Моду «Iris» нужен другой «Sodium»");
+    assert!(
+        f.text.contains("0.8.0 или новее, а стоит 0.6.0"),
+        "{}",
+        f.text
+    );
+
+    let f = one(
+        "Fish of Thieves requires version [1.20.1, 1.20.2) of minecraft, but only wrong versions are present:\n\n- version 1.21.1 from <game>/x.jar\n\nFish of Thieves is loaded from <mods>/fishofthieves-fabric.jar",
+    );
+    assert_eq!(f.title, "Мод «Fish of Thieves» не для этой версии игры");
+    assert!(matches!(f.actions[0], Action::Update { .. }));
+
+    let f = one(
+        "Iris breaks all versions of sodium, which is present!\n\nBreaking mod's reason: renderer\n\n- <mods>/iris.jar",
+    );
+    assert_eq!(f.title, "«Iris» несовместим с «Sodium»");
+    assert!(f.text.contains("«renderer»") && f.actions.len() == 2);
+
+    let f = one("Encountered zero byte file <mods>/broken.jar!");
+    assert_eq!(f.title, "Повреждён файл мода «broken.jar»");
+
+    let f = one(
+        "Unhandled solver error involving the following rules:\nRule 1:\nMandatory mod Iris (iris) v1.8",
+    );
+    assert!(f.rule == "quilt_solver" && f.text.contains("«Iris»"));
+
+    let f = one("Load timeout!");
+    assert!(f.rule == "quilt_error" && f.text.contains("«Load timeout»"));
+}

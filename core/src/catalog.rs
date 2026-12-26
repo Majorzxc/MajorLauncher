@@ -61,11 +61,15 @@ fn filter(data: &DataDir, target: &Target, kind: ProjectType) -> Result<Filter> 
         Target::Library { game, loader } => (game.clone(), *loader),
     };
     // Загрузчик важен модам и сборкам: ресурспаки и шейдеры от него не зависят.
-    let loaders = match (kind, loader, &game) {
+    let mut loaders = match (kind, loader, &game) {
         (ProjectType::Mod | ProjectType::Modpack, Some(l), Some(g)) => modrinth::loader_names(l, g),
         (ProjectType::Mod | ProjectType::Modpack, Some(l), None) => modrinth::loader_names(l, ""),
         _ => Vec::new(),
     };
+    // Мод Fabric на Quilt работает, но сборка Fabric сборкой Quilt не станет.
+    if kind == ProjectType::Modpack && loader == Some(Loader::Quilt) {
+        loaders.retain(|l| *l == "quilt");
+    }
     Ok(Filter { game, loaders })
 }
 
@@ -285,6 +289,18 @@ pub struct PlanItem {
     pub replaces: Option<String>,
 }
 
+/// Fabric API и его вариант для Quilt на Modrinth.
+const FABRIC_API: &str = "P7dR8mSH";
+const QUILTED_FABRIC_API: &str = "qvIfYCYJ";
+
+/// На Quilt вместо Fabric API нужен Quilted Fabric API — если он вышел под эту
+/// версию игры. После 1.21 не выходит: тогда берём обычный, Quilt его грузит.
+async fn quilted_fabric_api(dl: &Downloader, game: Option<&str>) -> bool {
+    modrinth::versions(dl, QUILTED_FABRIC_API, &["quilt"], game)
+        .await
+        .is_ok_and(|list| list.iter().any(|v| v.version_type == "release"))
+}
+
 /// Глубже зависимостей зависимостей не идём: у модов так не бывает, а
 /// зацикленный список не повесит лаунчер.
 const MAX_DEPTH: usize = 4;
@@ -328,7 +344,28 @@ pub async fn plan(
     }
     ids.push(main.project_id.clone());
 
-    while let Some((dep, depth)) = queue.pop() {
+    let mut quilted: Option<bool> = None;
+    while let Some((mut dep, depth)) = queue.pop() {
+        if f.loaders.contains(&"quilt")
+            && matches!(dep.dependency_type, DependencyType::Required)
+            && dep.project_id.as_deref() == Some(FABRIC_API)
+            && !installed.contains_key(FABRIC_API)
+            && main.project_id != FABRIC_API
+        {
+            let swap = match quilted {
+                Some(known) => known,
+                None => {
+                    installed.contains_key(QUILTED_FABRIC_API)
+                        || main.project_id == QUILTED_FABRIC_API
+                        || quilted_fabric_api(dl, f.game.as_deref()).await
+                }
+            };
+            quilted = Some(swap);
+            if swap {
+                dep.project_id = Some(QUILTED_FABRIC_API.into());
+                dep.version_id = None;
+            }
+        }
         let project = match (&dep.project_id, &dep.version_id) {
             (Some(p), _) => p.clone(),
             (None, Some(v)) => match modrinth::versions_by_id(dl, &[v]).await?.into_iter().next() {
@@ -649,5 +686,35 @@ mod tests {
         // Перед запуском библиотека моды не раскладывает — выключенный не вернётся.
         lib.link_into(&b.id, &game).unwrap();
         assert!(!game.join("mods/sodium.jar").exists());
+    }
+
+    /// Настоящий Modrinth: `cargo test -- --ignored quilt_api_live`.
+    #[tokio::test]
+    #[ignore = "ходит в сеть"]
+    async fn quilt_api_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let dl = Downloader::new(crate::download::DownloadOptions::default()).unwrap();
+        for (game, want, other) in [
+            ("1.20.1", QUILTED_FABRIC_API, FABRIC_API),
+            ("1.21.1", FABRIC_API, QUILTED_FABRIC_API),
+        ] {
+            let target = Target::New {
+                game: game.into(),
+                loader: Loader::Quilt,
+            };
+            let p = plan(&dl, &data, &target, ProjectType::Mod, "appleskin", None)
+                .await
+                .unwrap();
+            let ids: Vec<&str> = p.items.iter().map(|i| i.project_id.as_str()).collect();
+            println!(
+                "{game}: {:?}",
+                p.items.iter().map(|i| &i.title).collect::<Vec<_>>()
+            );
+            assert!(
+                ids.contains(&want) && !ids.contains(&other),
+                "{game}: {ids:?}"
+            );
+        }
     }
 }

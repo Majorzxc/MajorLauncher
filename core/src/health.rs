@@ -114,6 +114,23 @@ pub fn is_discrete(name: &str) -> bool {
     false
 }
 
+/// Какой сейчас год. Делить время на 365 дней нельзя: високосные дни копятся,
+/// и в конце декабря уже выходит следующий год.
+pub(crate) fn current_year() -> u64 {
+    year_of(crate::builds::now())
+}
+
+/// Год по секундам с 1970 года (UTC).
+fn year_of(secs: u64) -> u64 {
+    // Счёт от 1 марта 0000 года: високосный день тогда — последний в году.
+    let days = secs / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let from_march = day - (365 * year + year / 4 - year / 100);
+    // С 1 января (306-й день от 1 марта) — уже следующий год.
+    era * 400 + year + u64::from(from_march >= 306)
+}
+
 /// «6 ГБ», «5,5 ГБ» — как пишут по-русски.
 pub fn gb(mb: u64) -> String {
     let v = (mb as f64 / 1024.0 * 10.0).round() / 10.0;
@@ -282,7 +299,7 @@ pub fn issues(
     }
 
     // Старый драйвер видеокарты (больше трёх лет).
-    let year = crate::builds::now() / (365 * 24 * 3600) + 1970;
+    let year = current_year();
     for g in hw.gpus.iter().filter(|g| g.discrete || hw.gpus.len() == 1) {
         if let Some(date) = &g.driver_date
             && date[..4].parse::<u64>().is_ok_and(|y| y + 3 < year)
@@ -290,7 +307,7 @@ pub fn issues(
             out.push(issue(
                 Level::Tip,
                 format!(
-                    "Драйвер видеокарты {} от {date} — ему больше трёх лет. Новый драйвер часто прибавляет FPS и чинит вылеты.",
+                    "Драйвер видеокарты {} от {date} — ему больше трёх лет. Новый иногда прибавляет FPS и чинит вылеты.",
                     g.name
                 ),
                 None,
@@ -491,6 +508,22 @@ mod tests {
             "id": "b", "name": "b", "version": version, "loader": loader, "created": 0
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn year_counts_leap_days() {
+        for (secs, year) in [
+            (0, 1970),
+            (951_782_400, 2000),   // 29.02.2000
+            (1_767_225_599, 2025), // последняя секунда года
+            (1_767_225_600, 2026),
+            // Деление на 365 дней здесь уже давало 2027.
+            (1_798_243_200, 2026), // 26.12.2026
+            (1_798_761_599, 2026),
+            (1_798_761_600, 2027),
+        ] {
+            assert_eq!(year_of(secs), year, "{secs}");
+        }
     }
 
     #[test]

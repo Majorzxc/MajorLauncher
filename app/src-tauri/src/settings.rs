@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use majorlauncher_core::datadir::{self, DirCheck, Located};
 use majorlauncher_core::relocate::{self, Method, Plan};
+use majorlauncher_core::space::{self, Space, What};
 use majorlauncher_core::{
     Appearance, CatalogSettings, Config, DownloadSettings, GameSettings, NoticeSettings,
     StorageSettings, busy, content, system,
@@ -269,6 +270,22 @@ fn current_dir(state: &AppState) -> CmdResult<PathBuf> {
 pub async fn data_size(state: State<'_, AppState>) -> CmdResult<u64> {
     let dir = current_dir(&state)?;
     blocking(move || Ok(relocate::size(&dir))).await
+}
+
+/// На что ушло место и что можно удалить.
+#[tauri::command]
+pub async fn space_usage(state: State<'_, AppState>) -> CmdResult<Space> {
+    let data = state.data()?;
+    blocking(move || space::usage(&data).map_err(text)).await
+}
+
+/// Удалить ненужное. Возвращает, сколько места вернулось.
+#[tauri::command]
+pub async fn space_clean(state: State<'_, AppState>, what: What) -> CmdResult<u64> {
+    let data = state.data()?;
+    // Версия или мод, которые сейчас ставятся, ещё ни в одной сборке.
+    let _alone = busy::alone(&data, "освобождается место").map_err(text)?;
+    blocking(move || space::clean(&data, what).map_err(text)).await
 }
 
 /// Что будет при переносе в выбранную папку: тот же диск или копия, хватит ли места.

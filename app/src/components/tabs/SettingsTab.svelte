@@ -54,9 +54,30 @@
     loader = entry.loader;
     loaderVersion = entry.loader_version ?? null;
   });
+  // Номера версий у загрузчиков совпадают (есть и Fabric 0.20.1, и Quilt
+  // 0.20.1): с новым загрузчиком версия выбирается заново.
+  function pickLoader(l: Loader) {
+    if (l === loader) return;
+    loader = l;
+    loaderVersion = l === entry.loader ? (entry.loader_version ?? null) : null;
+  }
   const loaderChanged = $derived(
     loader !== entry.loader || (loader !== "vanilla" && loaderVersion !== (entry.loader_version ?? null)),
   );
+
+  // Что будет с модами после смены загрузчика.
+  const loaderNote = $derived.by(() => {
+    const [from, to] = [entry.loader, loader];
+    if (from === to || from === "vanilla") return "Новый загрузчик скачается и поставится при следующем запуске.";
+    if (to === "vanilla") return "Без загрузчика моды не загрузятся, но файлы останутся в сборке.";
+    if (from === "fabric" && to === "quilt") {
+      return "Quilt загрузит и моды Fabric, менять их не нужно. Сам он поставится при следующем запуске.";
+    }
+    if (from === "quilt" && to === "fabric") {
+      return "Моды Fabric останутся рабочими, а сделанные только для Quilt придётся заменить. Миры и настройки останутся.";
+    }
+    return `Моды для ${loaderTitle(from)} с ${loaderTitle(to)} не работают — их придётся заменить. Миры и настройки останутся.`;
+  });
 
   async function saveLoader() {
     const choice = { loader, version: loader === "vanilla" ? null : loaderVersion };
@@ -132,7 +153,7 @@
     <h3>Загрузчик модов</h3>
     <div class="chips" role="radiogroup" aria-label="Загрузчик модов">
       {#each LOADERS as l (l.id)}
-        <button class="chip" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => (loader = l.id)}>
+        <button class="chip" role="radio" aria-checked={loader === l.id} class:on={loader === l.id} onclick={() => pickLoader(l.id)}>
           {l.id === "vanilla" ? "Ванилла" : l.title}
         </button>
       {/each}
@@ -142,9 +163,7 @@
     {/if}
     {#if loaderChanged}
       <p class="muted small">
-        {loader !== entry.loader && entry.loader !== "vanilla"
-          ? `Моды для ${loaderTitle(entry.loader)} с ${loaderTitle(loader)} не работают — их придётся заменить. Миры и настройки останутся.`
-          : "Новый загрузчик скачается и поставится при следующем запуске."}
+        {loaderNote}
       </p>
       <div>
         <button class="btn btn-primary" disabled={loader !== "vanilla" && !loaderVersion} onclick={saveLoader}>

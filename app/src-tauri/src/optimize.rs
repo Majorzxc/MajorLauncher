@@ -3,7 +3,7 @@
 
 use majorlauncher_core::health::{self, Hardware};
 use majorlauncher_core::mods::Issue;
-use majorlauncher_core::optimize::{self, OptimizeSettings, Report};
+use majorlauncher_core::optimize::{self, Advice, OptimizeSettings, Report, Step};
 use majorlauncher_core::{Builds, Config, DataDir, GameSettings};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -48,12 +48,35 @@ pub fn system_issues(data: &DataDir, id: &str, game: &GameSettings, mods: usize)
     health::issues(data, &instance, game, mods, &health::hardware())
 }
 
-/// Оптимизировать сборку. Прогресс — в «Загрузках», итог — отчёт по шагам.
+/// Что изменит «Оптимизировать» — рассказ до нажатия, ничего не меняет.
+#[tauri::command]
+pub async fn optimize_preview(state: State<'_, AppState>, id: String) -> CmdResult<Vec<Step>> {
+    let data = state.data()?;
+    let (opts, game) = {
+        let config = state.config.lock().unwrap();
+        (config.get().optimize.clone(), config.get().game.clone())
+    };
+    optimize::preview(&state.http, &data, &id, &opts, &game)
+        .await
+        .map_err(text)
+}
+
+/// «FPS не вырос?»: что могло помешать.
+#[tauri::command]
+pub async fn optimize_advice(state: State<'_, AppState>, id: String) -> CmdResult<Vec<Advice>> {
+    let data = state.data()?;
+    let game = state.config.lock().unwrap().get().game.clone();
+    blocking(move || optimize::advice(&data, &id, &game).map_err(text)).await
+}
+
+/// Оптимизировать сборку: только пункты `chosen`. Прогресс — в «Загрузках»,
+/// итог — отчёт по шагам.
 #[tauri::command]
 pub async fn optimize_build(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    chosen: Option<Vec<String>>,
 ) -> CmdResult<Report> {
     let data = state.data()?;
     let _hold = state.hold(&data, &id, "идёт оптимизация", "оптимизируйте её")?;
@@ -68,7 +91,17 @@ pub async fn optimize_build(
         let task = task.clone();
         move |s: &str| task.stage(s)
     };
-    let result = optimize::run(&state.http, &data, &id, &opts, &game, &progress, &stage).await;
+    let result = optimize::run(
+        &state.http,
+        &data,
+        &id,
+        &opts,
+        &game,
+        chosen.as_deref(),
+        &progress,
+        &stage,
+    )
+    .await;
     task.finish(&result);
     result.map_err(text)
 }

@@ -155,6 +155,38 @@ impl Library {
         Ok(skin)
     }
 
+    /// Скин, нарисованный в лаунчере: 64×64 пикселя RGBA в base64. PNG
+    /// собирает ядро: холст окна портит цвета полупрозрачных пикселей.
+    /// `over` — заменить этот скин библиотеки, иначе добавить новый.
+    pub fn draw(&self, over: Option<&str>, name: &str, slim: bool, rgba: &str) -> Result<Skin> {
+        let raw = STANDARD
+            .decode(rgba)
+            .map_err(|_| Error::Other("рисунок скина не читается".into()))?;
+        if raw.len() != 64 * 64 * 4 {
+            return Err(Error::Other("рисунок скина не того размера".into()));
+        }
+        let img = RgbaImage::from_raw(64, 64, raw).expect("размер проверен");
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|e| Error::Other(format!("скин не сохранился: {e}")))?;
+        let png = png.into_inner();
+        let Some(id) = over else {
+            return self.add(&png, name, "нарисован в лаунчере", None, Some(slim));
+        };
+        let path = self.path(id)?;
+        if !path.exists() {
+            return Err(Error::Other("такого скина в библиотеке нет".into()));
+        }
+        crate::paths::write_quick(&path, &png)?;
+        let name: String = name.trim().chars().take(64).collect();
+        self.update(id, |s| {
+            s.slim = slim;
+            if !name.is_empty() {
+                s.name = name;
+            }
+        })
+    }
+
     /// Добавить из файла на диске; название — имя файла.
     pub fn add_file(&self, path: &Path) -> Result<Skin> {
         let bytes = std::fs::read(path).at(path)?;
@@ -488,10 +520,7 @@ pub async fn texture(dl: &Downloader, data: &DataDir, url: &str) -> Result<Vec<u
     if let Ok(bytes) = std::fs::read(&path) {
         return Ok(bytes);
     }
-    let bytes = dl.get_bytes(&url).await?;
-    if bytes.len() > MAX_BYTES {
-        return Err(Error::Other("картинка слишком большая".into()));
-    }
+    let bytes = dl.get_limited(&url, MAX_BYTES).await?;
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(&path, &bytes);
     Ok(bytes)
@@ -505,7 +534,7 @@ pub async fn download(dl: &Downloader, url: &str) -> Result<Vec<u8>> {
             "ссылка должна начинаться с https:// или http://".into(),
         ));
     }
-    let bytes = dl.get_bytes(url).await?;
+    let bytes = dl.get_limited(url, MAX_BYTES).await?;
     validate(&bytes)?;
     Ok(bytes)
 }
@@ -777,6 +806,54 @@ mod tests {
         assert_eq!(lib.list().len(), 1);
         assert!(!lib.path(&a.id).unwrap().exists());
         assert!(lib.path("../x").is_err());
+    }
+
+    /// Рисунок из редактора: пиксели — точь-в-точь, прежний скин меняется,
+    /// только если его просили заменить.
+    #[test]
+    fn drawn_skin_is_saved_as_new_or_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::new(&DataDir::new(dir.path()));
+        let old = lib
+            .add(&png(64, 64, false), "Старый", "файл", None, None)
+            .unwrap();
+        let before = std::fs::read(lib.path(&old.id).unwrap()).unwrap();
+        let mut raw = vec![255u8; 64 * 64 * 4];
+        // Полупрозрачный пиксель внешнего слоя не должен потерять цвет.
+        raw[..4].copy_from_slice(&[201, 3, 77, 9]);
+        let new = lib.draw(None, "Мой", true, &STANDARD.encode(&raw)).unwrap();
+        assert_ne!(new.id, old.id);
+        assert!(new.slim && new.name == "Мой");
+        assert_eq!(
+            std::fs::read(lib.path(&old.id).unwrap()).unwrap(),
+            before,
+            "старый не тронут"
+        );
+        let saved = validate(&std::fs::read(lib.path(&new.id).unwrap()).unwrap()).unwrap();
+        assert_eq!(saved.as_raw(), &raw);
+
+        raw[4] = 1;
+        let same = lib
+            .draw(Some(&old.id), "Обновлён", false, &STANDARD.encode(&raw))
+            .unwrap();
+        assert_eq!(
+            (same.id.as_str(), same.name.as_str()),
+            (old.id.as_str(), "Обновлён")
+        );
+        let saved = validate(&std::fs::read(lib.path(&old.id).unwrap()).unwrap()).unwrap();
+        assert_eq!(saved.as_raw(), &raw);
+        assert_eq!(lib.list().len(), 2);
+
+        assert!(lib.draw(None, "x", false, "не base64").is_err());
+        assert!(
+            lib.draw(None, "x", false, &STANDARD.encode([1, 2, 3]))
+                .is_err()
+        );
+        let missing = "0".repeat(40);
+        assert!(
+            lib.draw(Some(&missing), "x", false, &STANDARD.encode(&raw))
+                .is_err()
+        );
     }
 
     #[test]

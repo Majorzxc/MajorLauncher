@@ -12,6 +12,7 @@
   import LookSettings from "../components/settings/LookSettings.svelte";
   import ModsSettings from "../components/settings/ModsSettings.svelte";
   import OptimizeSettings from "../components/settings/OptimizeSettings.svelte";
+  import SpaceSettings from "../components/settings/SpaceSettings.svelte";
   import UpdateSettings from "../components/settings/UpdateSettings.svelte";
   import { settingsPage, type SettingsPage } from "../lib/nav.svelte";
 
@@ -26,12 +27,19 @@
     { id: "downloads", title: "Загрузки" },
     { id: "ai", title: "ИИ-разбор", heading: "ИИ-разбор ошибок" },
     { id: "data", title: "Папка данных" },
+    { id: "space", title: "Место на диске", heading: "Что занимает место" },
     { id: "about", title: "О программе" },
   ];
 
   // Страница из перехода (openSettings) — например, «Настройки игры» по ссылке.
   let page = $state<SettingsPage>(settingsPage.value ?? "look");
-  settingsPage.value = null;
+  // И когда «Настройки» уже открыты: со страницы на страницу.
+  $effect(() => {
+    if (settingsPage.value) {
+      page = settingsPage.value;
+      settingsPage.value = null;
+    }
+  });
   const current = $derived(PAGES.find((p) => p.id === page)!);
 </script>
 
@@ -55,6 +63,7 @@
       {:else if page === "downloads"}<DownloadSettings />
       {:else if page === "ai"}<AiSettings />
       {:else if page === "data"}<DataSettings />
+      {:else if page === "space"}<SpaceSettings />
       {:else}<AboutSettings />
       {/if}
     {/key}

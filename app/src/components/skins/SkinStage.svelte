@@ -6,6 +6,7 @@
   import { currentAccount } from "../../lib/accounts.svelte";
   import { forget } from "../../lib/skinrender";
   import { knownSlim, loadCape, loadSkins, pixels, saveSkinSettings, skins, wear, type Selected } from "../../lib/skins.svelte";
+  import { start } from "../../lib/skineditor.svelte";
   import { inTauri } from "../../lib/tauri";
   import { openExternal } from "../../lib/links";
   import { attempt, toast } from "../../lib/toast.svelte";
@@ -131,6 +132,13 @@
     }
   }
 
+  /// Рисовать в самом лаунчере. Скин из каталога или по нику станет новым.
+  function draw() {
+    if (!sel || !shown) return;
+    const lib = sel.kind === "lib" ? sel.skin : null;
+    start(lib?.name ?? title(sel), shown.skin.image, slim, lib?.id ?? null);
+  }
+
   async function edit() {
     if (sel?.kind !== "lib") return;
     const id = sel.skin.id;
@@ -148,7 +156,7 @@
     });
     if (typeof path !== "string") return;
     await attempt("Редактор", () => saveSkinSettings({ editor: path }));
-    toast("Готово: «Редактировать» откроет скин в этой программе");
+    toast("Готово: «Открыть в другой программе» запустит её");
   }
 
   async function rename() {
@@ -265,7 +273,7 @@
             <button class="btn btn-primary" onclick={() => wearOffline(true)}><Icon name="skins" size={18} />Надеть на {account.name}</button>
           {/if}
         {/if}
-        <button class="btn" onclick={edit}><Icon name="edit" size={18} />Редактировать{editorName ? ` в ${editorName}` : ""}</button>
+        <button class="btn" disabled={!shown} onclick={draw}><Icon name="edit" size={18} />Редактировать</button>
         <label class="opt">
           <input type="checkbox" checked={sel.skin.slim} onchange={(e) => setSlim(e.currentTarget.checked)} />
           Тонкие руки (модель «Алекс»)
@@ -277,12 +285,14 @@
           >
           <button class="btn btn-sm btn-quiet danger" onclick={remove}><Icon name="trash" size={16} />Удалить</button>
         </div>
+        <button class="link small" onclick={edit}>Открыть в другой программе{editorName ? ` (${editorName})` : ""}</button>
         <button class="link small" onclick={pickEditor}>
-          {editorName ? "Другая программа для «Редактировать»…" : "Выбрать программу для «Редактировать» (Blockbench, Paint.NET…)"}
+          {editorName ? "Сменить эту программу…" : "Выбрать программу (Blockbench, Paint.NET…)"}
         </button>
         {#if editorName}<button class="link small" onclick={() => saveSkinSettings({ editor: null })}>Открывать программой Windows для PNG</button>{/if}
       {:else}
         <button class="btn btn-primary" disabled={busy} onclick={addToLibrary}><Icon name="plus" size={18} />В библиотеку</button>
+        <button class="btn" disabled={!shown} onclick={draw}><Icon name="edit" size={18} />Изменить по-своему</button>
         {#if sel.kind === "nick" && sel.textures.cape && offline}
           <button class="btn" onclick={takeCape}><Icon name="plus" size={18} />Взять этот плащ себе</button>
         {/if}

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Конфигурация артефакта «app» в SignPath: лаунчер до упаковки в установщик. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <!-- Версию передаёт release.yml: чужая или старая сборка подписи не получит. -->
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
   <zip-file>
-    <pe-file path="majorlauncher.exe" product-name="MajorLauncher" max-matches="1">
+    <pe-file path="majorlauncher.exe" product-name="MajorLauncher" product-version="${version}" max-matches="1">
       <authenticode-sign />
     </pe-file>
   </zip-file>

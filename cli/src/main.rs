@@ -125,7 +125,7 @@ enum Command {
     /// Загрузчики модов: без версии игры — для каких версий есть, с версией —
     /// версии загрузчика (звёздочка — рекомендованная).
     Loaders {
-        /// fabric, forge или neoforge.
+        /// fabric, quilt, forge или neoforge.
         loader: String,
         game: Option<String>,
         #[arg(long, default_value_t = 15)]
@@ -149,7 +149,7 @@ enum Command {
     /// с аккаунтом по умолчанию.
     Launch {
         version: String,
-        /// Загрузчик модов: fabric, forge, neoforge; версия через двоеточие
+        /// Загрузчик модов: fabric, quilt, forge, neoforge; версия через двоеточие
         /// (fabric:0.16.10), без неё — рекомендованная.
         #[arg(long)]
         loader: Option<String>,
@@ -535,7 +535,7 @@ async fn run(cli: Cli) -> majorlauncher_core::Result<ExitCode> {
                     majorlauncher_core::importer::guess(&dl, &data, &mut f).await?;
                 }
                 println!(
-                    "{} · {} · {} {:?} {} · модов {} · миров {}{}{}
+                    "{} · {} · {} {:?} {} · модов {} · миров {}{}
     {}",
                     f.source_title,
                     f.name,
@@ -549,7 +549,6 @@ async fn run(cli: Cli) -> majorlauncher_core::Result<ExitCode> {
                     } else {
                         ""
                     },
-                    f.problem.map(|p| format!(" · {p}")).unwrap_or_default(),
                     f.path
                 );
             }
@@ -749,7 +748,7 @@ fn parse_loader(name: &str) -> majorlauncher_core::Result<Loader> {
         .filter(|l| *l != Loader::Vanilla)
         .ok_or_else(|| {
             Error::Other(format!(
-                "загрузчик «{name}» не знаю: fabric, forge или neoforge"
+                "загрузчик «{name}» не знаю: fabric, quilt, forge или neoforge"
             ))
         })
 }

@@ -84,6 +84,17 @@ async fn tidy_library(app: &AppHandle) {
         return;
     };
     let swept = crate::builds::blocking(move || modlib::sweep(&data, days).map_err(text)).await;
+    if let Ok(s) = &swept
+        && !s.changed.is_empty()
+    {
+        let _ = app.emit(
+            "updates-applied",
+            format!(
+                "Другая программа изменила моды: {}. Проверьте вкладку «Моды» в сборках — там можно скачать их заново",
+                s.changed.join(", ")
+            ),
+        );
+    }
     match swept {
         Ok(s) if s.count > 0 => {
             let _ = app.emit(

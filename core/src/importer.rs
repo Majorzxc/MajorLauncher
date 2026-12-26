@@ -63,8 +63,6 @@ pub struct Found {
     pub mods: usize,
     pub worlds: usize,
     pub worlds_size: u64,
-    /// Почему импортировать нельзя (например, Quilt).
-    pub problem: Option<String>,
 }
 
 /// Что импортировать и как.
@@ -80,8 +78,6 @@ pub struct Request {
     #[serde(default)]
     pub worlds: bool,
 }
-
-const QUILT: &str = "сборка на Quilt — его лаунчер пока не ставит (будет позже)";
 
 /// Где обычно лежат сборки других лаунчеров.
 fn locations() -> Vec<(Source, PathBuf)> {
@@ -196,6 +192,13 @@ fn folder_name(dir: &Path) -> String {
         .unwrap_or_else(|| dir.display().to_string())
 }
 
+/// Сколько в папке игры миров и сколько они занимают. Это обход всех файлов
+/// миров — на большой папке заметно долго.
+fn count_worlds(game: &Path) -> (usize, u64) {
+    let worlds = content::worlds(game).unwrap_or_default();
+    (worlds.len(), worlds.iter().map(|w| w.size).sum())
+}
+
 /// Заполнить счётчики модов и миров.
 fn fill(
     source: Source,
@@ -204,6 +207,20 @@ fn fill(
     version: Option<String>,
     loader: Option<Loader>,
     loader_version: Option<String>,
+) -> Found {
+    let worlds = count_worlds(game);
+    fill_with(source, name, game, version, loader, loader_version, worlds)
+}
+
+/// То же, когда миры уже посчитаны.
+fn fill_with(
+    source: Source,
+    name: String,
+    game: &Path,
+    version: Option<String>,
+    loader: Option<Loader>,
+    loader_version: Option<String>,
+    (worlds, worlds_size): (usize, u64),
 ) -> Found {
     let mods = std::fs::read_dir(game.join("mods"))
         .map(|d| {
@@ -215,7 +232,6 @@ fn fill(
                 .count()
         })
         .unwrap_or(0);
-    let worlds = content::worlds(game).unwrap_or_default();
     Found {
         source,
         source_title: source.title().to_string(),
@@ -226,9 +242,8 @@ fn fill(
         loader_version,
         guessed: false,
         mods,
-        worlds: worlds.len(),
-        worlds_size: worlds.iter().map(|w| w.size).sum(),
-        problem: None,
+        worlds,
+        worlds_size,
     }
 }
 
@@ -265,7 +280,6 @@ fn prism(dir: &Path) -> Option<Found> {
     let mut version = None;
     let mut loader = Some(Loader::Vanilla);
     let mut loader_version = None;
-    let mut problem = None;
     for c in pack.map(|p| p.components).unwrap_or_default() {
         match c.uid.as_str() {
             "net.minecraft" => version = c.version,
@@ -274,13 +288,20 @@ fn prism(dir: &Path) -> Option<Found> {
             }
             "net.minecraftforge" => (loader, loader_version) = (Some(Loader::Forge), c.version),
             "net.neoforged" => (loader, loader_version) = (Some(Loader::NeoForge), c.version),
-            "org.quiltmc.quilt-loader" => problem = Some(QUILT.to_string()),
+            "org.quiltmc.quilt-loader" => {
+                (loader, loader_version) = (Some(Loader::Quilt), c.version)
+            }
             _ => {}
         }
     }
-    let mut f = fill(Source::Prism, name, &game, version, loader, loader_version);
-    f.problem = problem;
-    Some(f)
+    Some(fill(
+        Source::Prism,
+        name,
+        &game,
+        version,
+        loader,
+        loader_version,
+    ))
 }
 
 /// CurseForge: `minecraftinstance.json` в папке сборки.
@@ -292,28 +313,29 @@ fn curseforge(dir: &Path) -> Option<Found> {
         .map(str::to_string)
         .unwrap_or_else(|| folder_name(dir));
     let version = v["gameVersion"].as_str().map(str::to_string);
-    // «forge-47.2.0», «neoforge-21.1.65», «fabric-0.15.11-1.20.1».
+    // «forge-47.2.0», «neoforge-21.1.65», «fabric-0.15.11-1.20.1», «quilt-…».
     let base = v["baseModLoader"]["name"].as_str().unwrap_or("");
-    let (loader, loader_version, problem) = loader_from_name(base);
-    let mut f = fill(
+    let (loader, loader_version) = loader_from_name(base);
+    Some(fill(
         Source::CurseForge,
         name,
         dir,
         version,
         loader,
         loader_version,
-    );
-    f.problem = problem;
-    Some(f)
+    ))
 }
 
-fn loader_from_name(name: &str) -> (Option<Loader>, Option<String>, Option<String>) {
+fn loader_from_name(name: &str) -> (Option<Loader>, Option<String>) {
     let lower = name.to_lowercase();
     if lower.is_empty() {
-        return (Some(Loader::Vanilla), None, None);
+        return (Some(Loader::Vanilla), None);
     }
-    if lower.starts_with("quilt") {
-        return (None, None, Some(QUILT.to_string()));
+    if let Some(rest) = lower.strip_prefix("quilt-") {
+        // После версии загрузчика — версия игры, а у беты дефис и внутри.
+        let v = loaders::parse_version_id(&format!("quilt-loader-{rest}"))
+            .map_or_else(|| rest.to_string(), |(_, _, v)| v);
+        return (Some(Loader::Quilt), Some(v));
     }
     for (prefix, loader) in [
         ("neoforge-", Loader::NeoForge),
@@ -326,10 +348,10 @@ fn loader_from_name(name: &str) -> (Option<Loader>, Option<String>, Option<Strin
                 Loader::Fabric => rest.split('-').next().unwrap_or(rest),
                 _ => rest,
             };
-            return (Some(loader), Some(v.to_string()), None);
+            return (Some(loader), Some(v.to_string()));
         }
     }
-    (None, None, None)
+    (None, None)
 }
 
 /// Старый формат Modrinth App: `profile.json` рядом с модами.
@@ -342,17 +364,19 @@ fn modrinth_profile(dir: &Path) -> Option<Found> {
         .map(str::to_string)
         .unwrap_or_else(|| folder_name(dir));
     let version = meta["game_version"].as_str().map(str::to_string);
-    let (loader, problem) = match meta["loader"].as_str().unwrap_or("vanilla") {
-        "fabric" => (Some(Loader::Fabric), None),
-        "forge" => (Some(Loader::Forge), None),
-        "neoforge" => (Some(Loader::NeoForge), None),
-        "quilt" => (None, Some(QUILT.to_string())),
-        _ => (Some(Loader::Vanilla), None),
-    };
+    let loader = meta["loader"]
+        .as_str()
+        .and_then(Loader::parse)
+        .unwrap_or_default();
     let loader_version = meta["loader_version"]["id"].as_str().map(str::to_string);
-    let mut f = fill(Source::Modrinth, name, dir, version, loader, loader_version);
-    f.problem = problem;
-    Some(f)
+    Some(fill(
+        Source::Modrinth,
+        name,
+        dir,
+        version,
+        Some(loader),
+        loader_version,
+    ))
 }
 
 /// Кто хозяин папки игры: TLauncher и Legacy Launcher кладут рядом свои
@@ -389,12 +413,20 @@ fn minecraft_root(root: &Path) -> Vec<Found> {
     let source = root_source(root);
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // Папка игры у этих версий общая: миры в ней считаются один раз, а не
+    // заново для каждой из десятков версий.
+    let mut counted: std::collections::HashMap<PathBuf, (usize, u64)> = Default::default();
+    let mut worlds_in = |game: &Path| {
+        *counted
+            .entry(game.to_path_buf())
+            .or_insert_with(|| count_worlds(game))
+    };
     if source != Source::Official {
         for id in installed_versions(root) {
             seen.insert((id.clone(), root.to_path_buf()));
-            let (version, loader, loader_version, problem) = resolve_version(root, &id);
-            let mut f = fill(source, id, root, version, loader, loader_version);
-            f.problem = problem;
+            let (version, loader, loader_version) = resolve_version(root, &id);
+            let worlds = worlds_in(root);
+            let mut f = fill_with(source, id, root, version, loader, loader_version, worlds);
             vanilla_shared(&mut f);
             out.push(f);
         }
@@ -414,14 +446,14 @@ fn minecraft_root(root: &Path) -> Vec<Found> {
         if !seen.insert((id.to_string(), game.clone())) || !game.is_dir() {
             continue;
         }
-        let (version, loader, loader_version, problem) = resolve_version(root, id);
+        let (version, loader, loader_version) = resolve_version(root, id);
         let name = p["name"]
             .as_str()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or(id)
             .to_string();
-        let mut f = fill(source, name, &game, version, loader, loader_version);
-        f.problem = problem;
+        let worlds = worlds_in(&game);
+        let mut f = fill_with(source, name, &game, version, loader, loader_version, worlds);
         if game == root {
             vanilla_shared(&mut f);
         }
@@ -565,12 +597,7 @@ fn installed_launchers() -> Vec<PathBuf> {
     Vec::new()
 }
 
-type Resolved = (
-    Option<String>,
-    Option<Loader>,
-    Option<String>,
-    Option<String>,
-);
+type Resolved = (Option<String>, Option<Loader>, Option<String>);
 
 /// Версия игры и загрузчик по id версии лаунчера: из её json (поле
 /// `inheritsFrom` и библиотеки загрузчика) или по виду id.
@@ -593,43 +620,42 @@ fn resolve_version(root: &Path, id: &str) -> Resolved {
             let (group, artifact, version) = (parts.next(), parts.next(), parts.next());
             match (group, artifact, version) {
                 (Some("net.fabricmc"), Some("fabric-loader"), Some(v)) => {
-                    return (game, Some(Loader::Fabric), Some(v.to_string()), None);
+                    return (game, Some(Loader::Fabric), Some(v.to_string()));
                 }
-                (Some("org.quiltmc"), Some("quilt-loader"), _) => {
-                    return (game, None, None, Some(QUILT.to_string()));
+                (Some("org.quiltmc"), Some("quilt-loader"), Some(v)) => {
+                    return (game, Some(Loader::Quilt), Some(v.to_string()));
                 }
                 (Some("net.neoforged"), Some("neoforge"), Some(v)) => {
-                    return (game, Some(Loader::NeoForge), Some(v.to_string()), None);
+                    return (game, Some(Loader::NeoForge), Some(v.to_string()));
                 }
                 (Some("net.minecraftforge"), Some("forge"), Some(v)) => {
                     // «1.20.1-47.2.0» → «47.2.0».
                     let v = v.rsplit_once('-').map_or(v, |(_, x)| x);
-                    return (game, Some(Loader::Forge), Some(v.to_string()), None);
+                    return (game, Some(Loader::Forge), Some(v.to_string()));
                 }
                 _ => {}
             }
         }
         if v["inheritsFrom"].is_null() && v["jar"].is_null() {
-            return (game, Some(Loader::Vanilla), None, None);
+            return (game, Some(Loader::Vanilla), None);
         }
     }
     if let Some((loader, game, v)) = loaders::parse_version_id(id) {
-        return (Some(game), Some(loader), Some(v), None);
+        return (Some(game), Some(loader), Some(v));
     }
     if let Some(v) = id.strip_prefix("neoforge-") {
         return (
             loaders::neoforge_game(v),
             Some(Loader::NeoForge),
             Some(v.to_string()),
-            None,
         );
     }
     // Похоже на обычную версию игры — ванилла; иначе версию угадаем по модам.
     let plain = id.chars().next().is_some_and(|c| c.is_ascii_digit()) && !id.contains(' ');
     if plain {
-        (Some(id.to_string()), Some(Loader::Vanilla), None, None)
+        (Some(id.to_string()), Some(Loader::Vanilla), None)
     } else {
-        (None, None, None, None)
+        (None, None, None)
     }
 }
 
@@ -650,7 +676,7 @@ pub async fn guess(dl: &Downloader, data: &DataDir, found: &mut Found) -> Result
         })
         .unwrap_or_default();
     if files.is_empty() {
-        if found.loader.is_none() && found.problem.is_none() {
+        if found.loader.is_none() {
             found.loader = Some(Loader::Vanilla);
         }
         return Ok(());
@@ -678,12 +704,15 @@ pub async fn guess(dl: &Downloader, data: &DataDir, found: &mut Found) -> Result
         .unwrap_or_default();
     let mut votes: HashMap<String, usize> = HashMap::new();
     let mut loader_votes: HashMap<Loader, f64> = HashMap::new();
+    // Мод только под Quilt на Fabric не загрузится, а наоборот — да: хватает одного.
+    let mut quilt = false;
     for k in ident.known.values() {
         for gv in &k.game_versions {
             if order.is_empty() || order.contains_key(gv.as_str()) {
                 *votes.entry(gv.clone()).or_default() += 1;
             }
         }
+        quilt |= k.loaders.iter().any(|l| l == "quilt") && !k.loaders.iter().any(|l| l == "fabric");
         let ls: Vec<Loader> = k
             .loaders
             .iter()
@@ -712,11 +741,13 @@ pub async fn guess(dl: &Downloader, data: &DataDir, found: &mut Found) -> Result
             .map(|(v, _)| v.clone());
         found.guessed = found.version.is_some();
     }
-    if found.loader.is_none() && found.problem.is_none() {
+    if found.loader.is_none() {
         found.loader = loader_votes
             .into_iter()
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(l, _)| l);
+            .map(|(l, _)| l)
+            .filter(|l| !(quilt && *l == Loader::Fabric))
+            .or(quilt.then_some(Loader::Quilt));
         found.guessed |= found.loader.is_some();
     }
     Ok(())
@@ -917,9 +948,18 @@ mod tests {
         );
         assert_eq!(
             loader_from_name("fabric-0.15.11-1.20.1"),
-            (Some(Loader::Fabric), Some("0.15.11".into()), None)
+            (Some(Loader::Fabric), Some("0.15.11".into()))
         );
-        assert!(loader_from_name("quilt-0.20").2.is_some());
+        for (name, v) in [
+            ("quilt-0.26.4-1.21.1", "0.26.4"),
+            ("quilt-0.31.0-beta.6-26.1.2", "0.31.0-beta.6"),
+            ("quilt-0.20", "0.20"),
+        ] {
+            assert_eq!(
+                loader_from_name(name),
+                (Some(Loader::Quilt), Some(v.into()))
+            );
+        }
 
         // Официальный лаунчер: профиль Fabric со своей папкой и «последний выпуск».
         let m = root.path().join(".minecraft");
