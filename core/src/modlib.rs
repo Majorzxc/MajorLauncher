@@ -342,6 +342,67 @@ pub fn list(data: &DataDir) -> Result<ModLibrary> {
 pub struct Swept {
     pub count: usize,
     pub bytes: u64,
+    /// Моды, которые переписала другая программа ([`split_changed`]).
+    pub changed: Vec<String>,
+}
+
+/// Моды из каталога, которые переписала другая программа. Файл у сборок
+/// общий, и вместе с одной сборкой изменились все. Каждой сборке достаётся
+/// своя копия (дальше они друг друга не портят), а из библиотеки такой файл
+/// уходит: новые сборки получат настоящий. Во вкладке «Моды» он отмечен как
+/// изменённый, там же «Скачать заново». Возвращает названия модов.
+fn split_changed(data: &DataDir) -> Result<Vec<String>> {
+    let lib = Library::new(data);
+    let hashes = crate::verify::VerifyCache::load(data.verified());
+    let builds = Builds::new(data.clone());
+    let mut dirs = Vec::new();
+    for b in builds.list()? {
+        if b.state == State::Active {
+            dirs.push(builds.game_dir(&b.instance.id)?.join(Folder::Mods.dir()));
+        }
+    }
+    let mut changed = Vec::new();
+    for item in lib.list()? {
+        let Some(source) = item.source.filter(|s| !s.sha1.is_empty()) else {
+            continue;
+        };
+        let path = lib.store_path(Folder::Mods, &item.file);
+        if item.folder != Folder::Mods || !path.exists() {
+            continue;
+        }
+        if hashes.sha1(&path)?.eq_ignore_ascii_case(&source.sha1) {
+            continue;
+        }
+        let meta = std::fs::metadata(&path).at(&path)?;
+        for dir in &dirs {
+            for name in [item.file.clone(), format!("{}.disabled", item.file)] {
+                let here = dir.join(name);
+                if is_same(&meta, &here) {
+                    own_copy(&here)?;
+                }
+            }
+        }
+        std::fs::remove_file(&path).at(&path)?;
+        changed.push(source.title);
+    }
+    hashes.save()?;
+    Ok(changed)
+}
+
+/// Заменить жёсткую ссылку отдельной копией того же файла.
+fn own_copy(path: &Path) -> Result<()> {
+    if crate::relocate::links(path).is_some_and(|n| n <= 1) {
+        return Ok(());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::copy(path, &tmp).at(path)?;
+    std::fs::rename(&tmp, path)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .at(path)
 }
 
 /// Уборка библиотеки: моды из каталога, которые не нужны ни одной сборке
@@ -375,6 +436,11 @@ pub fn sweep(data: &DataDir, days: u32) -> Result<Swept> {
         });
         lib.tidy_mods(|_| true, items.collect(), 0)?;
     }
+    // Файл держит игра — отделится в следующий раз.
+    let changed = split_changed(data).unwrap_or_else(|e| {
+        tracing::warn!("изменённые моды не отделены: {e}");
+        Vec::new()
+    });
     let now = usage(data)?;
     if let Some(p) = now.problem {
         return Err(Error::Other(format!(
@@ -386,6 +452,7 @@ pub fn sweep(data: &DataDir, days: u32) -> Result<Swept> {
     Ok(Swept {
         count: gone.len(),
         bytes: gone.iter().map(|i| i.size).sum(),
+        changed,
     })
 }
 
@@ -419,6 +486,21 @@ pub fn add_to_build(data: &DataDir, keys: &[String], build: &str) -> Result<usiz
         added += 1;
     }
     Ok(added)
+}
+
+/// Моды из каталога, которые не нужны ни одной сборке, — их уберёт
+/// [`remove_unused`] без списка. Сами файлы не читаются.
+pub(crate) fn unused(data: &DataDir) -> Result<Vec<Item>> {
+    let now = usage(data)?;
+    if let Some(p) = now.problem {
+        return Err(crate::space::unreadable(&p));
+    }
+    let needed = |f: &str| now.uses.contains_key(f) || now.stored.contains_key(f);
+    Ok(now
+        .items
+        .into_iter()
+        .filter(|i| i.source.is_some() && now.files.contains_key(&i.file) && !needed(&i.file))
+        .collect())
 }
 
 /// Удалить из библиотеки моды, которые не нужны ни одной сборке. `only` —
@@ -599,6 +681,47 @@ mod tests {
             }
             std::fs::write(&path, v.to_string()).unwrap();
         }
+    }
+
+    /// Ошибка 2.6: программа переписала мод в одной сборке — изменился он
+    /// всюду. Дальше сборки не связаны, а библиотека не раздаёт подделку.
+    #[test]
+    fn mod_changed_by_another_program_is_split() {
+        let x = Sandbox::new();
+        let (a, b) = (x.build("A"), x.build("B"));
+        let file = "shared.jar";
+        x.store(file);
+        let path = x.lib.store_path(Folder::Mods, file);
+        let source = Source {
+            project_id: "p".into(),
+            version_id: "v".into(),
+            title: "Общий мод".into(),
+            version_number: "1".into(),
+            sha1: crate::verify::sha1_file(&path).unwrap(),
+        };
+        x.lib
+            .register(Folder::Mods, vec![(file.into(), source)])
+            .unwrap();
+        for id in [&a, &b] {
+            x.lib
+                .link(Folder::Mods, file, &x.data.instance(id))
+                .unwrap();
+        }
+        assert!(sweep(&x.data, 30).unwrap().changed.is_empty(), "цел");
+        assert!(x.exists(file));
+
+        let at = |id: &str| x.data.instance(id).join("mods").join(file);
+        std::fs::write(at(&a), "чужой код").unwrap();
+        assert_eq!(std::fs::read_to_string(at(&b)).unwrap(), "чужой код");
+        assert_eq!(sweep(&x.data, 30).unwrap().changed, ["Общий мод"]);
+        assert!(!x.exists(file), "новым сборкам подделка не достанется");
+        assert_eq!(crate::relocate::links(&at(&a)), Some(1));
+        assert_eq!(crate::relocate::links(&at(&b)), Some(1));
+        std::fs::write(at(&a), "ещё раз").unwrap();
+        assert_eq!(std::fs::read_to_string(at(&b)).unwrap(), "чужой код");
+        // Запись о нём осталась: по ней мод узнаётся как изменённый.
+        assert_eq!(x.lib.list().unwrap().len(), 1);
+        assert!(sweep(&x.data, 30).unwrap().changed.is_empty());
     }
 
     /// Моды-сироты (замечание автора 25.12.2026): старая версия после

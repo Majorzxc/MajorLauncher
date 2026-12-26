@@ -73,6 +73,13 @@ jobs:
         working-directory: app
         run: npx tauri build --no-bundle
 
+      # Сборщик установщика вписывает в exe, что это NSIS. После подписи так
+      # нельзя — подпись испортится, поэтому вписываем заранее сами.
+      - name: Лаунчер — отметка установщика до подписи
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: ./scripts/mark-bundle.ps1 target/release/majorlauncher.exe
+
       - name: Лаунчер — на подпись
         id: unsigned-app
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
@@ -91,6 +98,8 @@ jobs:
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MajorLauncher' }}
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: app
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
           github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600
@@ -108,10 +117,14 @@ jobs:
         working-directory: app
         run: npx tauri bundle --bundles nsis
 
-      # `tauri bundle` вписывает в exe тип установщика — уже после подписи, и
-      # подпись от этого портится. Такой выпуск не должен выйти: прежде чем
-      # включать SignPath, подпись лаунчера надо перенести внутрь сборки
-      # установщика (bundle.windows.signCommand в tauri.conf.json).
+      # Обновление 1.0.1 встало мимо прежней папки — второй копией. Ставим
+      # по-настоящему, как у игрока: такой выпуск больше не должен выйти.
+      - name: Установщик — обновление ложится в прежнюю папку
+        shell: pwsh
+        run: ./scripts/check-installer.ps1 "target/release/bundle/nsis/MajorLauncher_${env:VERSION}_x64-setup.exe"
+
+      # Новая версия `tauri bundle` может снова начать менять exe после
+      # подписи (см. «отметка установщика»). Такой выпуск не должен выйти.
       - name: Лаунчер внутри установщика — подпись цела
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
@@ -139,6 +152,8 @@ jobs:
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MajorLauncher' }}
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: installer
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
           github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600

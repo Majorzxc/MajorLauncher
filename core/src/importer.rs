@@ -192,6 +192,13 @@ fn folder_name(dir: &Path) -> String {
         .unwrap_or_else(|| dir.display().to_string())
 }
 
+/// Сколько в папке игры миров и сколько они занимают. Это обход всех файлов
+/// миров — на большой папке заметно долго.
+fn count_worlds(game: &Path) -> (usize, u64) {
+    let worlds = content::worlds(game).unwrap_or_default();
+    (worlds.len(), worlds.iter().map(|w| w.size).sum())
+}
+
 /// Заполнить счётчики модов и миров.
 fn fill(
     source: Source,
@@ -200,6 +207,20 @@ fn fill(
     version: Option<String>,
     loader: Option<Loader>,
     loader_version: Option<String>,
+) -> Found {
+    let worlds = count_worlds(game);
+    fill_with(source, name, game, version, loader, loader_version, worlds)
+}
+
+/// То же, когда миры уже посчитаны.
+fn fill_with(
+    source: Source,
+    name: String,
+    game: &Path,
+    version: Option<String>,
+    loader: Option<Loader>,
+    loader_version: Option<String>,
+    (worlds, worlds_size): (usize, u64),
 ) -> Found {
     let mods = std::fs::read_dir(game.join("mods"))
         .map(|d| {
@@ -211,7 +232,6 @@ fn fill(
                 .count()
         })
         .unwrap_or(0);
-    let worlds = content::worlds(game).unwrap_or_default();
     Found {
         source,
         source_title: source.title().to_string(),
@@ -222,8 +242,8 @@ fn fill(
         loader_version,
         guessed: false,
         mods,
-        worlds: worlds.len(),
-        worlds_size: worlds.iter().map(|w| w.size).sum(),
+        worlds,
+        worlds_size,
     }
 }
 
@@ -393,11 +413,20 @@ fn minecraft_root(root: &Path) -> Vec<Found> {
     let source = root_source(root);
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // Папка игры у этих версий общая: миры в ней считаются один раз, а не
+    // заново для каждой из десятков версий.
+    let mut counted: std::collections::HashMap<PathBuf, (usize, u64)> = Default::default();
+    let mut worlds_in = |game: &Path| {
+        *counted
+            .entry(game.to_path_buf())
+            .or_insert_with(|| count_worlds(game))
+    };
     if source != Source::Official {
         for id in installed_versions(root) {
             seen.insert((id.clone(), root.to_path_buf()));
             let (version, loader, loader_version) = resolve_version(root, &id);
-            let mut f = fill(source, id, root, version, loader, loader_version);
+            let worlds = worlds_in(root);
+            let mut f = fill_with(source, id, root, version, loader, loader_version, worlds);
             vanilla_shared(&mut f);
             out.push(f);
         }
@@ -423,7 +452,8 @@ fn minecraft_root(root: &Path) -> Vec<Found> {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or(id)
             .to_string();
-        let mut f = fill(source, name, &game, version, loader, loader_version);
+        let worlds = worlds_in(&game);
+        let mut f = fill_with(source, name, &game, version, loader, loader_version, worlds);
         if game == root {
             vanilla_shared(&mut f);
         }

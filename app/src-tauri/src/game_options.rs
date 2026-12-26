@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use majorlauncher_core::builds::{QUICK_ID, State as BuildState};
 use majorlauncher_core::content::{self, Folder};
 use majorlauncher_core::game::{self, RiskyWorld};
+use majorlauncher_core::keynames::{self, KeyName};
 use majorlauncher_core::library::{Item, Library};
 use majorlauncher_core::options::{self, Group, Profile, SETTINGS, Setting};
 use majorlauncher_core::{Builds, DataDir, busy, install};
@@ -96,6 +97,16 @@ pub fn options_set_key(
     profile.set_key(&action, key.as_deref()).map_err(text)?;
     profile.save(&data).map_err(text)?;
     Ok(view(profile))
+}
+
+/// Как моды называют свои действия — для редактора клавиш.
+#[tauri::command]
+pub async fn options_key_names(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> CmdResult<BTreeMap<String, KeyName>> {
+    let data = state.data()?;
+    blocking(move || keynames::names(&data, &ids).map_err(text)).await
 }
 
 #[tauri::command]

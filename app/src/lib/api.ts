@@ -241,10 +241,56 @@ export interface Hardware {
   power_saver: boolean;
 }
 
+export type SpaceKind = "worlds" | "mods" | "builds" | "game" | "java" | "snapshots" | "archive" | "trash" | "cache" | "other";
+
+/// Что можно удалить без потерь: сколько места вернётся и что уйдёт.
+export interface Cleanup {
+  what: "trash" | "mods" | "snapshots" | "game" | "cache";
+  size: number;
+  items: string[];
+  /// Почему сейчас нельзя.
+  problem: string | null;
+}
+
+/// На что ушло место в папке данных («Настройки → Место на диске»).
+export interface Space {
+  total: number;
+  free: number | null;
+  parts: { kind: SpaceKind; size: number }[];
+  /// `inside` — папки сборки по размеру; без имени — файлы в самой папке.
+  builds: { id: string; name: string; quick: boolean; size: number; inside: { name: string; size: number }[] }[];
+  cleanup: Cleanup[];
+}
+
+/// Как действие мода названо в игре и чьё оно.
+export interface KeyName {
+  label: string;
+  owner: string;
+}
+
+/// Пункт «Оптимизировать»: что меняется, на что влияет и чего ждать.
+export interface OptimizeStep {
+  id: string;
+  title: string;
+  state: "planned" | "done" | "skipped" | "info" | "failed";
+  text: string;
+  effect: "fps" | "smooth" | "memory" | "load" | "look" | "none";
+  expect: string;
+  /// Отмечен сразу (по настройкам «Оптимизация»).
+  on: boolean;
+}
+
 /// Отчёт оптимизации: что сделано, пропущено и почему.
 export interface OptimizeReport {
-  steps: { title: string; state: "done" | "skipped" | "info" | "failed"; text: string }[];
+  steps: OptimizeStep[];
   snapshot: string;
+}
+
+/// Почему FPS мог не вырасти; `found` — лаунчер нашёл это сам.
+export interface OptimizeAdvice {
+  title: string;
+  text: string;
+  found: boolean;
 }
 
 export interface CatalogSettings {
@@ -991,6 +1037,8 @@ export const api = {
   skins: () => call<Skin[]>("skins_list"),
   skinPng: (id: string) => call<ArrayBuffer>("skin_png", { id }),
   skinAddFile: (path: string) => call<Skin>("skin_add_file", { path }),
+  /// Нарисованный скин: 64×64 RGBA в base64; `over` — id заменяемого.
+  skinDraw: (over: string | null, name: string, slim: boolean, rgba: string) => call<Skin>("skin_draw", { over, name, slim, rgba }),
   skinLookup: (nick: string, from: NickSource) => call<Textures>("skin_lookup", { nick, from }),
   skinTexture: (url: string) => call<ArrayBuffer>("skin_texture", { url }),
   skinAddTexture: (url: string, name: string, source: string, page: string | null, slim: boolean | null) =>
@@ -1028,7 +1076,9 @@ export const api = {
   netOnline: () => call<boolean>("net_online"),
   setOptimize: (optimize: OptimizeSettings) => call<Config>("set_optimize", { optimize }),
   openPowerSettings: () => call<void>("open_power_settings"),
-  optimizeBuild: (id: string) => call<OptimizeReport>("optimize_build", { id }),
+  optimizeBuild: (id: string, chosen: string[]) => call<OptimizeReport>("optimize_build", { id, chosen }),
+  optimizePreview: (id: string) => call<OptimizeStep[]>("optimize_preview", { id }),
+  optimizeAdvice: (id: string) => call<OptimizeAdvice[]>("optimize_advice", { id }),
   importScan: () => call<ImportFound[]>("import_scan"),
   importInspect: (path: string) => call<ImportFound[]>("import_inspect", { path }),
   importGuess: (found: ImportFound) => call<ImportFound>("import_guess", { found }),
@@ -1128,6 +1178,9 @@ export const api = {
   removeCover: (id: string) => call<void>("build_remove_cover", { id }),
   readImage: (path: string) => call<string>("read_image", { path }),
   dataSize: () => call<number>("data_size"),
+  spaceUsage: () => call<Space>("space_usage"),
+  spaceClean: (what: Cleanup["what"]) => call<number>("space_clean", { what }),
+  keyNames: (ids: string[]) => call<Record<string, KeyName>>("options_key_names", { ids }),
   dataMovePlan: (path: string, size: number) => call<MovePlan>("data_move_plan", { path, size }),
   dataMove: (to: string) => call<Moved>("data_move", { to }),
   dataMoveCancel: () => call<void>("data_move_cancel"),

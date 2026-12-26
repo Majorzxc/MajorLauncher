@@ -304,7 +304,16 @@ fn main() {
             // Корзина чистится от сборок старше 30 дней при каждом запуске.
             let state: State<AppState> = app.state();
             if let Ok(data) = state.data() {
-                let _ = majorlauncher_core::Builds::new(data).purge_expired(trash_days);
+                // В стороне от окна: в удалённой сборке десятки тысяч файлов.
+                std::thread::spawn(move || {
+                    let Ok(_hold) = busy::shared(&data, "очищается корзина") else {
+                        return;
+                    };
+                    if let Err(e) = majorlauncher_core::Builds::new(data).purge_expired(trash_days)
+                    {
+                        tracing::warn!("корзина не очищена: {e}");
+                    }
+                });
             }
             Ok(())
         })
@@ -337,6 +346,8 @@ fn main() {
             settings::open_data_dir,
             settings::launcher_report,
             settings::data_size,
+            settings::space_usage,
+            settings::space_clean,
             settings::data_move_plan,
             settings::data_move,
             settings::data_move_cancel,
@@ -386,6 +397,7 @@ fn main() {
             game_options::options_set,
             game_options::options_set_shared,
             game_options::options_set_key,
+            game_options::options_key_names,
             game_options::options_seed,
             game_options::worlds_check,
             game_options::build_copy_world,
@@ -424,6 +436,8 @@ fn main() {
             optimize::set_optimize,
             optimize::open_power_settings,
             optimize::optimize_build,
+            optimize::optimize_preview,
+            optimize::optimize_advice,
             optimize::net_online,
             updates::updates_list,
             updates::updates_check,
@@ -455,6 +469,7 @@ fn main() {
             skins::skins_list,
             skins::skin_png,
             skins::skin_add_file,
+            skins::skin_draw,
             skins::skin_lookup,
             skins::skin_texture,
             skins::skin_add_texture,

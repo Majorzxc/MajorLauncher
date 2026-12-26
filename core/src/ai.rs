@@ -620,7 +620,8 @@ pub async fn gather(
     use crate::content::read_log;
 
     let instance = crate::builds::Builds::new(data.clone()).get(build)?;
-    let game = data.instance(build);
+    // У версий до 1.6 логи и отчёты лежат в `.minecraft` внутри сборки.
+    let game = crate::launch::home_dir(data, &instance);
     let (analysis, crashed, report, log) = match file {
         Some(f) => {
             let a = analyzer::analyze_file(dl, data, build, f).await?;

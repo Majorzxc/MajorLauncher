@@ -16,6 +16,7 @@
     pose = "walk",
     width = 300,
     height = 420,
+    view = $bindable(null),
   }: {
     /// Пиксели скина (из lib/skinrender).
     skin: ImageData | null;
@@ -24,11 +25,11 @@
     pose?: Pose;
     width?: number;
     height?: number;
+    /// Сама модель — редактору: рисование, поворот, скрытие частей.
+    view?: Skin3D | null;
   } = $props();
 
   let canvas: HTMLCanvasElement;
-  let view = $state<Skin3D | null>(null);
-
   onMount(() => (view = new Skin3D(canvas)));
   onDestroy(() => view?.dispose());
 

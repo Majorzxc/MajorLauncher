@@ -3,6 +3,7 @@
   // снапшоты сборок и корзина (раздел 5.16 ТЗ).
   import { api, type StorageSettings } from "../../lib/api";
   import { size } from "../../lib/format";
+  import { openSettings } from "../../lib/nav.svelte";
   import { attempt } from "../../lib/toast.svelte";
   import Icon from "../Icon.svelte";
   import DataMove from "./DataMove.svelte";
@@ -40,6 +41,7 @@
     <button class="btn" onclick={() => api.openDataDir().catch((e) => (error = String(e)))}>
       <Icon name="folder" size={18} /> Открыть в проводнике
     </button>
+    <button class="btn" onclick={() => openSettings("space")}><Icon name="stats" size={18} /> Что занимает место</button>
   </div>
   {#if error}<p class="warn"><Icon name="error" size={18} />{error}</p>{/if}
 </div>

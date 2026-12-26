@@ -34,6 +34,7 @@ export type SettingsPage =
   | "downloads"
   | "ai"
   | "data"
+  | "space"
   | "about";
 
 /// Какую страницу настроек открыть при переходе (одноразово).

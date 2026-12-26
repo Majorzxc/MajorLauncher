@@ -11,9 +11,10 @@
 - **Моды:** каталог Modrinth с фильтрами — моды, ресурспаки, шейдеры, сборки — с проверкой совместимости и зависимостей до запуска; поиск и отборы внутри сборки, обновления, закрепление версий, проверка на известный вредоносный код. Библиотека хранит каждый файл один раз на все сборки и сама убирает старые версии модов, которые никому не нужны.
 - **Один раз настроил — работает везде:** общие настройки игры, клавиши (есть редактор) и список серверов для всех сборок, в том числе для версий до 1.13.
 - **Ошибки:** анализатор объясняет краш человеческим языком и предлагает решение кнопкой, а если причина не ясна — так и говорит; по желанию — ИИ-разбор вашим собственным ключом. «Собрать логи» — архив для сообщения об ошибке без личных данных.
-- **«Оптимизировать»:** оптимизаторы, память и видеокарта под ваш ПК, с отчётом и откатом.
+- **«Оптимизировать»:** сначала показывает, что изменится и чего ждать, потом делает только отмеченное: оптимизаторы, память, видеокарта, графика под ваш ПК. FPS не вырос — подскажет почему. Всё откатывается одной кнопкой.
+- **Место на диске:** на что оно ушло, какие сборки самые большие и что можно удалить без потерь.
 - **Серверы:** общий список с состоянием серверов и «Играть на сервере» — лаунчер подберёт сборку и сразу зайдёт.
-- **Скины:** библиотека, каталоги Ely.by и MineSkin, 3D-просмотр, плащи.
+- **Скины:** библиотека, каталоги Ely.by и MineSkin, 3D-просмотр, плащи и свой редактор: рисовать можно и на развёртке, и прямо на модели.
 - **Аккаунты:** Ely.by и офлайн-ники, сколько угодно; ключи входа — в защищённом хранилище Windows.
 - **Остальное:** статистика игрового времени, чёрная и белая темы со своими цветами и картинкой фона, мастер первого запуска с обучением, перетаскивание файлов в окно, обновления лаунчера с проверкой подписи.
 
@@ -86,11 +87,27 @@ Windows может показать «Неизвестный издатель» 
 
 ### Code signing policy
 
-Сейчас выпуски выходят без подписи кода. Проект готовится к бесплатной подписи для открытого кода от [SignPath.io](https://about.signpath.io) с сертификатом [SignPath Foundation](https://signpath.org). Когда она заработает, правила будут такими:
+Releases are **not code-signed yet**: the project is preparing its application to SignPath Foundation. The policy below applies as soon as signing is enabled.
 
-- Подписываются только файлы, собранные GitHub Actions из кода этого репозитория ([`release.yml`](.github/workflows/release.yml)): `majorlauncher.exe` и установщик. Настройки подписи — в [`.signpath/`](.signpath).
-- Committers and reviewers: [Majorzxc](https://github.com/Majorzxc). Approvers: [Majorzxc](https://github.com/Majorzxc) — каждую подпись выпуска одобряет вручную.
-- Privacy: лаунчер не передаёт данные о вас и вашем компьютере и не содержит телеметрии. Он обращается только к сервисам, без которых не работает нужная вам функция: Mojang (файлы игры и Java), Modrinth (каталог и обновления модов), Ely.by (вход и скины), GitHub (обновления лаунчера), сервера загрузчиков модов, MineSkin (каталог скинов), запасное зеркало BMCLAPI (если сервер Mojang недоступен) и игровые серверы из вашего списка (их состояние). Картинки в описаниях модов загружаются с тех сайтов, на которые сослался автор описания. Перевод описаний и ИИ-разбор ошибок отправляют текст чужим сервисам, только если вы сами включили их в настройках.
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **What is signed:** only `majorlauncher.exe` and the installer, built by GitHub Actions from the source code in this repository ([`release.yml`](.github/workflows/release.yml)). Signing configuration: [`.signpath/`](.signpath).
+- **Committers and reviewers:** [Majorzxc](https://github.com/Majorzxc).
+- **Approvers:** [Majorzxc](https://github.com/Majorzxc). Every release signing request is approved manually.
+- **Privacy policy:** this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only automatic requests are checks for updates of the launcher and of installed mods; both can be turned off in the settings. There is no telemetry. The services it contacts are listed below.
+
+#### Privacy / Конфиденциальность
+
+Лаунчер не передаёт данные о вас и вашем компьютере. Он обращается только к сервисам, без которых не работает нужная вам функция:
+
+- Mojang — файлы игры и Java ([privacy](https://privacy.microsoft.com/privacystatement)); запасное зеркало BMCLAPI, если сервер Mojang недоступен;
+- серверы загрузчиков модов: Fabric, Quilt, Forge, NeoForge;
+- Modrinth — каталог и обновления модов ([privacy](https://modrinth.com/legal/privacy));
+- Ely.by — вход и скины; MineSkin — каталог скинов;
+- GitHub — обновления лаунчера ([privacy](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement));
+- игровые серверы из вашего списка — их состояние.
+
+Картинки в описаниях модов загружаются с тех сайтов, на которые сослался автор описания. Перевод описаний и ИИ-разбор ошибок отправляют текст чужим сервисам, только если вы сами включили их в настройках.
 
 ## Консольная утилита mlcli
 

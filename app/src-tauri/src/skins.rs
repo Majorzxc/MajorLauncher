@@ -38,6 +38,24 @@ pub fn skin_add_file(state: State<AppState>, path: PathBuf) -> CmdResult<Skin> {
     library(&state)?.add_file(&path).map_err(text)
 }
 
+/// Сохранить нарисованный в редакторе скин: новым или вместо `over`.
+#[tauri::command]
+pub async fn skin_draw(
+    state: State<'_, AppState>,
+    over: Option<String>,
+    name: String,
+    slim: bool,
+    rgba: String,
+) -> CmdResult<Skin> {
+    let library = library(&state)?;
+    blocking(move || {
+        library
+            .draw(over.as_deref(), &name, slim, &rgba)
+            .map_err(text)
+    })
+    .await
+}
+
 /// Скин игрока по нику — посмотреть перед добавлением.
 #[tauri::command]
 pub async fn skin_lookup(

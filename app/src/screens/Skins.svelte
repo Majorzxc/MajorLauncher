@@ -10,7 +10,9 @@
   import { loadSkins, skins } from "../lib/skins.svelte";
   import { inTauri } from "../lib/tauri";
   import { toast } from "../lib/toast.svelte";
+  import { editor } from "../lib/skineditor.svelte";
   import SkinCatalog from "../components/skins/SkinCatalog.svelte";
+  import SkinEditor from "../components/skins/SkinEditor.svelte";
   import SkinLibrary from "../components/skins/SkinLibrary.svelte";
   import SkinStage from "../components/skins/SkinStage.svelte";
 
@@ -52,26 +54,30 @@
   });
 </script>
 
-<div class="skins">
-  <aside class="left" data-tour="skins-stage">
-    <SkinStage />
-  </aside>
-  <section class="right">
-    <div class="views" role="tablist" aria-label="Мои скины или каталог" data-tour="skins-views">
-      <button class="chip" role="tab" aria-selected={skins.view === "mine"} class:on={skins.view === "mine"} onclick={() => (skins.view = "mine")}>
-        Мои скины{skins.list.length ? ` · ${skins.list.length}` : ""}
-      </button>
-      <button class="chip" role="tab" aria-selected={skins.view === "catalog"} class:on={skins.view === "catalog"} onclick={() => (skins.view = "catalog")}>
-        Каталог скинов
-      </button>
-    </div>
-    {#if skins.view === "mine"}
-      <SkinLibrary bind:this={library} />
-    {:else}
-      <SkinCatalog />
-    {/if}
-  </section>
-</div>
+{#if editor.open}
+  <SkinEditor />
+{:else}
+  <div class="skins">
+    <aside class="left" data-tour="skins-stage">
+      <SkinStage />
+    </aside>
+    <section class="right">
+      <div class="views" role="tablist" aria-label="Мои скины или каталог" data-tour="skins-views">
+        <button class="chip" role="tab" aria-selected={skins.view === "mine"} class:on={skins.view === "mine"} onclick={() => (skins.view = "mine")}>
+          Мои скины{skins.list.length ? ` · ${skins.list.length}` : ""}
+        </button>
+        <button class="chip" role="tab" aria-selected={skins.view === "catalog"} class:on={skins.view === "catalog"} onclick={() => (skins.view = "catalog")}>
+          Каталог скинов
+        </button>
+      </div>
+      {#if skins.view === "mine"}
+        <SkinLibrary bind:this={library} />
+      {:else}
+        <SkinCatalog />
+      {/if}
+    </section>
+  </div>
+{/if}
 
 <style>
   .skins {

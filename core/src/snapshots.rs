@@ -511,6 +511,17 @@ fn restore_with(data: &DataDir, build: &str, id: &str, limit: usize) -> Result<(
     Ok(())
 }
 
+/// Папки автоматических снапшотов сборки, кроме самого нового: его хватит,
+/// чтобы отменить последнее изменение. Сделанные игроком сюда не входят.
+pub(crate) fn old_automatic(data: &DataDir, build: &str) -> Result<Vec<PathBuf>> {
+    let all = load_all(data, build)?;
+    all.iter()
+        .skip(1)
+        .filter(|s| !s.manual)
+        .map(|s| dir(data, build, &s.id))
+        .collect()
+}
+
 /// Удалить снапшот.
 pub fn delete(data: &DataDir, build: &str, id: &str) -> Result<()> {
     let d = dir(data, build, id)?;

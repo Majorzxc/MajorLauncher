@@ -616,6 +616,34 @@ impl Builds {
         Ok(out)
     }
 
+    /// Все сборки до одной: рабочие, «Быстрая игра», архив и корзина. Хоть
+    /// одна не читается — ошибка: по неполному списку судить о ненужном нельзя.
+    pub(crate) fn every(&self) -> Result<Vec<Instance>> {
+        if let Some(b) = self.broken()?.first() {
+            return Err(crate::space::unreadable(&format!(
+                "«{}»: {}",
+                b.id, b.error
+            )));
+        }
+        let mut out: Vec<Instance> = self.list()?.into_iter().map(|e| e.instance).collect();
+        for dir in subdirs(&self.data.trash())? {
+            let entry = read_trash_entry(&dir)
+                .ok_or_else(|| crate::space::unreadable(&format!("корзина, {}", dir.display())))?;
+            out.push(entry.instance);
+        }
+        Ok(out)
+    }
+
+    /// Имя записи в корзине → название сборки.
+    pub(crate) fn trash_names(&self) -> std::collections::HashMap<String, String> {
+        subdirs(&self.data.trash())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|dir| read_trash_entry(dir))
+            .map(|e| (e.trash_id, e.instance.name))
+            .collect()
+    }
+
     /// Содержимое корзины; заодно удаляет то, что пролежало дольше `days` дней.
     pub fn trash_list(&self, days: u64) -> Result<Vec<TrashEntry>> {
         self.purge_expired(days)?;

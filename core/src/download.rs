@@ -154,8 +154,9 @@ fn proxied(
 /// Ответ, который повтор не исправит. «Долго ждал», «не тот кусок» и «слишком
 /// часто» (408, 416, 429) проходят со следующей попытки.
 fn hopeless(e: &Error) -> bool {
-    matches!(e, Error::HttpStatus { status, .. }
-        if (400..=499).contains(status) && !matches!(status, 408 | 416 | 429))
+    matches!(e, Error::TooBig(_))
+        || matches!(e, Error::HttpStatus { status, .. }
+            if (400..=499).contains(status) && !matches!(status, 408 | 416 | 429))
 }
 
 fn network(url: &str) -> impl FnOnce(reqwest::Error) -> Error + '_ {
@@ -224,9 +225,15 @@ impl Downloader {
     /// Скачать небольшой файл в память (описания версий, списки). Без зеркал:
     /// именно из этих данных берутся хеши, поэтому только официальный источник.
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        self.get_limited(url, usize::MAX).await
+    }
+
+    /// То же, но не больше `max` байт: адрес дал игрок, и там может оказаться
+    /// что угодно, хоть бесконечный поток.
+    pub async fn get_limited(&self, url: &str, max: usize) -> Result<Vec<u8>> {
         let mut last = None;
         for attempt in 0..self.opts().retries {
-            match self.get_once(url).await {
+            match self.get_once(url, max).await {
                 Ok(bytes) => return Ok(bytes),
                 Err(e) if hopeless(&e) => return Err(e),
                 Err(e) => last = Some(e),
@@ -236,15 +243,22 @@ impl Downloader {
         Err(last.expect("хотя бы одна попытка"))
     }
 
-    async fn get_once(&self, url: &str) -> Result<Vec<u8>> {
-        let resp = self.client().get(url).send().await.map_err(network(url))?;
+    async fn get_once(&self, url: &str, max: usize) -> Result<Vec<u8>> {
+        let mut resp = self.client().get(url).send().await.map_err(network(url))?;
         if !resp.status().is_success() {
             return Err(Error::HttpStatus {
                 url: url.to_string(),
                 status: resp.status().as_u16(),
             });
         }
-        Ok(resp.bytes().await.map_err(network(url))?.to_vec())
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(network(url))? {
+            if bytes.len().saturating_add(chunk.len()) > max {
+                return Err(Error::TooBig(url.to_string()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
 
     /// POST с JSON (запросы к API Modrinth по хешам), с повторами.

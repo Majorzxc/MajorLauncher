@@ -103,7 +103,76 @@ const MOCK_SKINS = [
 ];
 
 /// Скин-заглушка 64×64: цвета зависят от ключа, чтобы фигуры различались.
+const cleaned = new Set<string>();
+function mockSpace() {
+  const G = 1024 ** 3;
+  const M = 1024 ** 2;
+  const cleanup = [
+    { what: "trash", size: 3.1 * G, items: ["Старая сборка", "Тест Forge"], problem: null },
+    { what: "mods", size: 210 * M, items: ["Sodium mc1.21.1-0.6.5-fabric", "Iris 1.8.1", "Create 6.0.4"], problem: null },
+    { what: "snapshots", size: 480 * M, items: ["Выживание с друзьями: 11", "Техно: 6"], problem: null },
+    { what: "game", size: 2.4 * G, items: ["Minecraft 1.19.2", "Minecraft 1.19.2 Forge 43.4.0", "Java «java-runtime-gamma»", "звуки и языки, нужные только этим версиям"], problem: null },
+    { what: "cache", size: 90 * M, items: ["уменьшенные картинки скриншотов", "скачанные файлы сборок"], problem: null },
+  ].filter((c) => !cleaned.has(c.what));
+  const parts = [
+    { kind: "worlds", size: 12.6 * G },
+    { kind: "game", size: 8.2 * G },
+    { kind: "mods", size: 5.9 * G },
+    { kind: "trash", size: 3.1 * G },
+    { kind: "builds", size: 2.7 * G },
+    { kind: "java", size: 1.1 * G },
+    { kind: "snapshots", size: 610 * M },
+    { kind: "archive", size: 310 * M },
+    { kind: "cache", size: 140 * M },
+    { kind: "other", size: 2 * M },
+  ].filter((p) => !cleaned.has(p.kind));
+  return {
+    total: parts.reduce((s, p) => s + p.size, 0),
+    free: 84 * G,
+    parts,
+    cleanup,
+    builds: Array.from({ length: 11 }, (_, i) => ({
+      id: i ? `b${i}` : "vyzhivanie",
+      name: ["Выживание с друзьями", "Техно", "Быстрая игра", "Очень длинное название сборки, которое не помещается в одну строку целиком"][i] ?? `Сборка ${i}`,
+      quick: i === 2,
+      size: (9 - i * 0.7) * G,
+      inside: [
+        { name: "saves", size: (6 - i * 0.5) * G },
+        { name: "mods", size: 1.6 * G },
+        { name: "Distant_Horizons_server_data", size: 700 * M },
+        { name: "logs", size: 300 * M },
+        { name: "config", size: 40 * M },
+        { name: "screenshots", size: 30 * M },
+        { name: "", size: 2 * M },
+        { name: "schematics", size: 1 * M },
+      ],
+    })),
+  };
+}
+
+function mockOptimize() {
+  const s = (id: string, title: string, state: string, text: string, effect = "none", expect = "", on = true) => ({ id, title, state, text, effect, expect, on });
+  return [
+    s("hardware", "Железо", "info", "AMD FX(tm)-8300 Eight-Core Processor (8 потоков); память 16 ГБ, свободно 9 ГБ; видеокарта NVIDIA GeForce RTX 3050"),
+    s("sodium", "Sodium", "planned", "рисует мир другим, более быстрым способом. Поставится вместе с Fabric API", "fps", "Главный шанс поднять FPS. Насколько — зависит от ПК: бывает много, бывает почти незаметно, если игра упирается в процессор."),
+    s("ferrite-core", "FerriteCore", "planned", "хранит одинаковые данные игры один раз", "memory", "Игре нужно меньше памяти. FPS не вырастет, если памяти и так хватало."),
+    s("modernfix", "ModernFix", "planned", "убирает лишнюю работу при запуске", "load", "Сборка быстрее запускается, особенно большая. На FPS почти не влияет."),
+    s("entityculling", "Entity Culling", "skipped", "нет версии под 26.3 Fabric"),
+    s("memory", "Память", "planned", "6 ГБ вместо 2 ГБ (162 мода, в ПК 16 ГБ)", "smooth", "Меньше рывков и вылетов из-за нехватки памяти. Средний FPS не вырастет."),
+    s("gpu", "Видеокарта", "skipped", "видеокарта одна — выбирать не из чего"),
+    s("system", "Система", "info", "в порядке: питание без экономии, драйвер видеокарты не старый"),
+    s("graphics", "Настройки графики", "planned", "дальность 12 чанков вместо 16, детальная графика — под среднего ПК", "fps", "Самый надёжный способ поднять FPS, но картинка станет проще.", false),
+  ];
+}
+
 async function mockSkinPng(key: string): Promise<ArrayBuffer> {
+  const drawn = localStorage.getItem(`mock-skin-${key}`);
+  if (drawn) {
+    const d = new OffscreenCanvas(64, 64);
+    const px = Uint8ClampedArray.from(atob(drawn), (ch) => ch.charCodeAt(0));
+    d.getContext("2d")!.putImageData(new ImageData(px, 64, 64), 0, 0);
+    return (await d.convertToBlob({ type: "image/png" })).arrayBuffer();
+  }
   let h = 0;
   for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   const hue = h % 360;
@@ -386,6 +455,16 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       localStorage.setItem("mock-skins", JSON.stringify([s, ...list]));
       return s as T;
     }
+    case "skin_draw": {
+      const list = JSON.parse(localStorage.getItem("mock-skins") ?? "null") ?? MOCK_SKINS;
+      const old = list.find((x: { id: string }) => x.id === a.over);
+      const s = old
+        ? { ...old, name: a.name, slim: a.slim }
+        : { id: `d${Date.now()}`, name: a.name, slim: a.slim, source: "нарисован в лаунчере", page: null, added: now() };
+      localStorage.setItem(`mock-skin-${s.id}`, a.rgba);
+      localStorage.setItem("mock-skins", JSON.stringify(old ? list.map((x: { id: string }) => (x.id === s.id ? s : x)) : [s, ...list]));
+      return s as T;
+    }
     case "skin_rename":
     case "skin_set_slim": {
       const list = JSON.parse(localStorage.getItem("mock-skins") ?? "null") ?? MOCK_SKINS;
@@ -496,21 +575,26 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
       return config() as T;
     case "open_power_settings":
       return undefined as T;
+    case "optimize_preview":
+      await sleep(1500);
+      return mockOptimize() as T;
     case "optimize_build":
       await sleep(1500);
       return {
         snapshot: "9",
-        steps: [
-          { title: "Железо", state: "info", text: "AMD FX(tm)-8300 Eight-Core Processor (8 потоков); память 16 ГБ, свободно 9 ГБ; видеокарта NVIDIA GeForce RTX 3050 и ATI Radeon 3000 Graphics (встроенная)" },
-          { title: "Sodium — новый движок отрисовки — FPS выше в разы", state: "skipped", text: "уже стоит" },
-          { title: "FerriteCore — игре нужно заметно меньше памяти", state: "done", text: "поставлен" },
-          { title: "ModernFix — быстрее загрузка и меньше памяти", state: "done", text: "поставлен" },
-          { title: "Entity Culling — не рисует мобов и сундуки, скрытых за стенами", state: "skipped", text: "нет версии под 26.3 Fabric" },
-          { title: "Память", state: "done", text: "6.0 ГБ вместо 2.0 ГБ (162 модов, в ПК 16.0 ГБ)" },
-          { title: "Видеокарта", state: "skipped", text: "видеокарта одна — выбирать не из чего" },
-          { title: "Система", state: "info", text: "в порядке: питание без экономии, драйвер видеокарты свежий, Java 64-битная" },
-        ],
+        steps: mockOptimize()
+          .filter((s) => s.state !== "planned" || a.chosen.includes(s.id))
+          .map((s) => (s.state === "planned" ? { ...s, state: "done", text: s.id === "memory" ? s.text : "поставлен" } : s)),
       } as T;
+    case "optimize_advice":
+      await sleep(500);
+      return [
+        { found: true, title: "Стоит ограничение кадров", text: "В игре задано не больше 120 кадров в секунду. Выше этого числа FPS не поднимется, пока ограничение стоит." },
+        { found: true, title: "Включены шейдеры", text: "«BSL_v8.4.zip» нагружает видеокарту сильнее всего остального вместе. Выключите шейдеры и сравните: если FPS вырос, дело в них." },
+        { found: false, title: "Сравнивайте честно", text: "FPS показывает F3 слева вверху. Смотрите его в одном и том же месте, в одно время суток и через минуту после входа." },
+        { found: false, title: "Перегрев", text: "Если FPS сначала хороший, а через 10–20 минут падает, процессор или видеокарта перегреваются и сбавляют скорость." },
+        { found: false, title: "Ничего не помогло", text: "Нажмите «Откатить»: сборка вернётся к тому, что было до оптимизации." },
+      ] as T;
     case "export_preview":
       await sleep(600);
       return { name: "Выживание с друзьями", game: "1.21.1", loader: "fabric", loader_version: "0.16.10", modrinth: 58, own: ["baritone-1.11.1.jar", "meteor-client-1.21.1.jar"], disabled: 3, packs: 2, config_size: 1_400_000, has_options: true, offline: false } as T;
@@ -710,6 +794,24 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
     }
     case "data_size":
       return (37.4 * 1024 ** 3) as T;
+    case "space_usage":
+      await sleep(700);
+      return mockSpace() as T;
+    case "space_clean": {
+      await sleep(900);
+      const freed = mockSpace().cleanup.find((c) => c.what === a.what)!.size;
+      cleaned.add(a.what);
+      return freed as T;
+    }
+    case "options_key_names":
+      return Object.fromEntries(
+        Object.entries({
+          "key.voicechat.push_to_talk": { label: "Нажать и говорить", owner: "Simple Voice Chat" },
+          "key.voicechat.mute_microphone": { label: "Выключить микрофон", owner: "Simple Voice Chat" },
+          "iris.keybind.reload": { label: "Перезагрузить шейдеры", owner: "Iris" },
+          "gui.xaero_open_map": { label: "Открыть карту мира", owner: "Xaero's World Map" },
+        }).filter(([id]) => a.ids.includes(id)),
+      ) as T;
     case "data_move_plan": {
       const to: string = a.path.trim();
       const error = /^g:/i.test(to) ? "это та же папка" : null;
@@ -740,7 +842,7 @@ export async function mock<T>(cmd: string, a: Record<string, any> = {}): Promise
         values: { fov: "0.6", lang: "ru_ru" },
         shared: ["view", "controls", "sound", "chat", "interface", "language", "keys", "packs"],
         seeded_from: "Выживание с друзьями",
-        keys: { "key_key.jump": "key.keyboard.space", "key_key.sprint": "key.keyboard.r", "key_key.journeymap.map": "key.keyboard.j" },
+        keys: { "key_key.jump": "key.keyboard.space", "key_key.sprint": "key.keyboard.r", "key_key.journeymap.map": "key.keyboard.j", "key_key.voicechat.push_to_talk": "key.keyboard.caps.lock", "key_key.voicechat.mute_microphone": "key.keyboard.m", "key_iris.keybind.reload": "key.keyboard.r", "key_gui.xaero_open_map": "key.keyboard.m" },
         actions: [
           { id: "key.forward", label: "Вперёд", default: "key.keyboard.w" },
           { id: "key.jump", label: "Прыжок", default: "key.keyboard.space" },

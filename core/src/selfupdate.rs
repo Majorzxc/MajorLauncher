@@ -311,6 +311,9 @@ pub async fn download(dl: &Downloader, dir: &Path, update: &Available) -> Result
 /// Запустить установщик: без вопросов (`/P` — только полоса хода), поверх
 /// текущей установки (`/UPDATE`), с перезапуском лаунчера (`/R`). Лаунчер после
 /// этого должен закрыться сам: установщик закрывает все его копии.
+///
+/// Папку называем прямо (`/D=`): в реестре установщик ищет её по издателю, и
+/// обновление 1.0.1 из-за этого встало мимо — второй копией.
 pub fn install(installer: &Path, update: &Available) -> Result<()> {
     // Файл могли подменить, пока он лежал на диске, — проверяем ещё раз.
     if !intact(installer, &update.manifest) {
@@ -318,11 +321,30 @@ pub fn install(installer: &Path, update: &Available) -> Result<()> {
             "установщик изменился после загрузки — скачайте обновление заново".into(),
         ));
     }
-    std::process::Command::new(installer)
-        .args(["/P", "/R", "/UPDATE"])
-        .spawn()
-        .at(installer)?;
+    let mut command = std::process::Command::new(installer);
+    command.args(["/P", "/R", "/UPDATE"]);
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(installed_dir)
+    {
+        use std::os::windows::process::CommandExt;
+        // NSIS берёт всё после `/D=` до конца строки, и кавычки — тоже: они
+        // испортили бы путь.
+        let mut arg = std::ffi::OsString::from("/D=");
+        arg.push(dir);
+        command.raw_arg(arg);
+    }
+    command.spawn().at(installer)?;
     Ok(())
+}
+
+/// Папка лаунчера, если его поставил установщик: рядом лежит `uninstall.exe`.
+/// Сборка из исходников и копия с флешки — не установка, их не перезаписываем.
+fn installed_dir(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    dir.join("uninstall.exe").is_file().then_some(dir)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -434,6 +456,31 @@ mod tests {
         assert!(intact(&path, &m));
         std::fs::write(&path, b"abd").unwrap();
         assert!(!intact(&path, &m), "тот же размер, другой хеш");
+    }
+
+    #[test]
+    fn only_an_installed_copy_is_updated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("majorlauncher.exe");
+        assert_eq!(installed_dir(&exe), None, "не из установщика");
+        std::fs::write(dir.path().join("uninstall.exe"), b"x").unwrap();
+        assert_eq!(installed_dir(&exe), Some(dir.path()));
+    }
+
+    /// По издателю и названию установщик находит прежнюю папку. Сменятся —
+    /// обновление снова встанет второй копией (так вышло с 1.0.1).
+    #[test]
+    fn installer_identity_stays_the_same() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src-tauri");
+        let conf: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("tauri.conf.json")).unwrap()).unwrap();
+        assert_eq!(conf["productName"], "MajorLauncher");
+        assert_eq!(conf["identifier"], "io.github.majorzxc.majorlauncher");
+        assert_eq!(conf["bundle"]["publisher"], "Majorzxc");
+        let hooks = conf["bundle"]["windows"]["nsis"]["installerHooks"]
+            .as_str()
+            .unwrap();
+        assert!(root.join(hooks).is_file());
     }
 
     #[test]

@@ -196,6 +196,28 @@ pub fn build(
     })
 }
 
+/// Аргументы JVM из поля настроек: через пробел, а с пробелом внутри — в
+/// кавычках, как в командной строке: `-Dkey="C:\Мои файлы"`. Обратная черта —
+/// обычный символ: в путях Windows она на каждом шагу.
+pub(crate) fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                current.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => out.extend(current.take()),
+            c => current.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(current);
+    out.retain(|a| !a.is_empty());
+    out
+}
+
 /// Версия до 1.6: свою папку берёт из `%APPDATA%`, а не из `--gameDir`.
 pub fn legacy_home(version: &crate::meta::VersionJson) -> bool {
     // Признак тот же, что у `Join::No`: старая строка аргументов — ник и сессия по порядку.
@@ -429,6 +451,20 @@ mod tests {
             quick_play: quick,
         };
         build(&data, &prepared, &session, &opts).unwrap().args
+    }
+
+    #[test]
+    fn jvm_args_keep_quoted_spaces() {
+        let split = |s: &str| split_args(s);
+        assert_eq!(split("-Xss2M  -Da=1\n-Db"), ["-Xss2M", "-Da=1", "-Db"]);
+        assert_eq!(
+            split(r#"-Dlog="C:\Мои файлы\log.xml" "-Dx=a b""#),
+            [r"-Dlog=C:\Мои файлы\log.xml", "-Dx=a b"]
+        );
+        assert_eq!(split(r#"-Dempty="" """#), ["-Dempty="]);
+        assert!(split("  ").is_empty());
+        // Кавычку забыли закрыть — остаток одним аргументом, без сбоя.
+        assert_eq!(split(r#"-Da="b c"#), ["-Da=b c"]);
     }
 
     #[test]

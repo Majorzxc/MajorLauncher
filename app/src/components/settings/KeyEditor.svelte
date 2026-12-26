@@ -2,7 +2,7 @@
   // Редактор клавиш (раздел 5.18 ТЗ): назначения из общего профиля — для всех
   // сборок, в старых версиях лаунчер сам переводит их в их формат. Нажмите
   // «изменить» и клавишу или кнопку мыши; Esc — отмена.
-  import { api, type OptionsView } from "../../lib/api";
+  import { api, type KeyName, type OptionsView } from "../../lib/api";
   import { fromKeyboard, fromMouse, keyLabel } from "../../lib/keys";
   import { attempt, toast } from "../../lib/toast.svelte";
 
@@ -19,9 +19,35 @@
       .filter((id) => !opts.actions.some((a) => a.id === id))
       .sort(),
   );
+  // Как их называют сами моды — из их языковых файлов.
+  let names = $state<Record<string, KeyName>>({});
+  let asked = "";
+  $effect(() => {
+    const key = modded.join("\n");
+    if (!key || key === asked) return;
+    asked = key;
+    api
+      .keyNames(modded)
+      .then((found) => (names = found))
+      .catch(() => {});
+  });
+
   const q = $derived(query.trim().toLowerCase());
   const vanilla = $derived(opts.actions.filter((a) => !q || a.label.toLowerCase().includes(q) || a.id.includes(q)));
-  const mods = $derived(modded.filter((id) => !q || id.toLowerCase().includes(q)));
+  // По модам: сначала узнанные, в конце — те, чьего мода в сборках нет.
+  const groups = $derived.by(() => {
+    const out = new Map<string, string[]>();
+    for (const id of modded) {
+      const n = names[id];
+      if (q && ![id, n?.label, n?.owner].some((t) => t?.toLowerCase().includes(q))) continue;
+      const owner = n?.owner ?? "";
+      out.set(owner, [...(out.get(owner) ?? []), id]);
+    }
+    const title = (id: string) => names[id]?.label ?? id;
+    return [...out]
+      .map(([owner, ids]) => ({ owner, ids: ids.sort((a, b) => title(a).localeCompare(title(b), "ru")) }))
+      .sort((a, b) => Number(!a.owner) - Number(!b.owner) || a.owner.localeCompare(b.owner, "ru"));
+  });
 
   // Одна клавиша на два действия — частая причина «не работает»: подсветим.
   const taken = $derived.by(() => {
@@ -69,7 +95,7 @@
 {#snippet row(id: string, label: string, fallback: string | null)}
   {@const k = fallback === null ? opts.keys[`key_${id}`] : current(id, fallback)}
   <li class:waiting={waiting === id}>
-    <span class="what">{label}{#if fallback === null}<span class="muted small mono">{id}</span>{/if}</span>
+    <span class="what" title={fallback === null ? id : undefined}>{label}</span>
     <button
       class="key"
       class:dup={(taken.get(k) ?? 0) > 1}
@@ -89,12 +115,16 @@
 <ul class="keys">
   {#each vanilla as a (a.id)}{@render row(a.id, a.label, a.default)}{/each}
 </ul>
-{#if mods.length}
-  <h3>Действия модов</h3>
+{#each groups as g (g.owner)}
+  <h3>{g.owner || "Без названия"}</h3>
+  {#if !g.owner}
+    <p class="muted small">Этих модов нет в сборках, или они не назвали свои действия. Показан код из настроек игры.</p>
+  {/if}
   <ul class="keys">
-    {#each mods as id (id)}{@render row(id, id.replace(/^key\./, ""), null)}{/each}
+    {#each g.ids as id (id)}{@render row(id, names[id]?.label ?? id.replace(/^key\./, ""), null)}{/each}
   </ul>
-{/if}
+{/each}
+{#if q && !vanilla.length && !groups.length}<p class="muted">Такого действия нет.</p>{/if}
 <p class="muted small">
   Esc — отменить ожидание. Клавиши можно менять и в игре — после неё лаунчер заберёт их сюда. Для сборок до 1.13
   назначения переводятся в их формат сами.
@@ -125,9 +155,7 @@
     flex-direction: column;
     font-size: var(--fs-14);
   }
-  .mono {
-    font-family: Consolas, monospace;
-  }
+
   .key {
     min-width: 128px;
     height: var(--h-sm);

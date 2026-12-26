@@ -100,14 +100,13 @@ pub async fn prepare(
         }
         other => other,
     };
-    let jvm_args = instance
-        .settings
-        .jvm_args
-        .as_deref()
-        .unwrap_or(&game.jvm_args)
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let jvm_args = launch::split_args(
+        instance
+            .settings
+            .jvm_args
+            .as_deref()
+            .unwrap_or(&game.jvm_args),
+    );
     let opts = LaunchOptions {
         game_dir: launch::home_dir(data, instance),
         memory_mb: memory_mb(instance, game),
