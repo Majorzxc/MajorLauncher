@@ -560,7 +560,19 @@ async fn optimizers(
         Ok(_) => {
             steps.extend(planned.into_iter().map(|c| {
                 step(c.slug, c.title, State::Done, "поставлен").expect(c.effect, c.expect)
-            }))
+            }));
+            // Поставить — ещё не всё: игра должна запускаться. Появился запрет,
+            // которого не было, — говорим сразу, а не при запуске.
+            if let Ok(after) = mods::report(dl, data, build, false).await {
+                for text in new_blocks(&report, &after) {
+                    steps.push(step(
+                        "check",
+                        "Проверка после установки",
+                        State::Failed,
+                        format!("{text} Если так не запустится, нажмите «Откатить»."),
+                    ));
+                }
+            }
         }
         Err(e) => steps.push(step(
             "mods",
@@ -570,6 +582,17 @@ async fn optimizers(
         )),
     }
     steps
+}
+
+/// Запреты запуска, которых до установки не было.
+fn new_blocks(before: &mods::Report, after: &mods::Report) -> Vec<String> {
+    let old: HashSet<&str> = before.blocking().iter().map(|i| i.text.as_str()).collect();
+    after
+        .blocking()
+        .iter()
+        .filter(|i| !old.contains(i.text.as_str()))
+        .map(|i| i.text.clone())
+        .collect()
 }
 
 /// Память под число модов и ОЗУ — в настройки сборки.

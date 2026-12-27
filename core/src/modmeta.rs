@@ -136,6 +136,54 @@ pub fn read(jar: &Path) -> JarMeta {
     read_zip(file, 0)
 }
 
+/// Моды внутри jar загрузчика: id и версия. Fabric Loader с 0.15, Quilt и
+/// NeoForge приносят MixinExtras с собой — отдельно его не ставят.
+pub(crate) fn nested_mods(jar: &Path) -> Vec<(String, String)> {
+    let Ok(file) = std::fs::File::open(jar) else {
+        return Vec::new();
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    let mut listed = Vec::new();
+    if let Some(bytes) = entry(&mut zip, "fabric.mod.json") {
+        listed.extend(jar_list(&bytes, &["jars"]));
+    }
+    if let Some(bytes) = entry(&mut zip, "quilt.mod.json") {
+        listed.extend(jar_list(&bytes, &["quilt_loader", "jars"]));
+    }
+    let mut out = Vec::new();
+    for name in nested_jars(&zip, listed) {
+        if let Some(bytes) = entry(&mut zip, &name) {
+            let inner = read_zip(std::io::Cursor::new(bytes), 1);
+            out.extend(inner.mods.into_iter().map(|m| (m.id, m.version)));
+        }
+    }
+    out
+}
+
+/// Вложенные jar: из обычных папок и те, что назвал сам мод (`listed`).
+fn nested_jars<R: Read + std::io::Seek>(
+    zip: &zip::ZipArchive<R>,
+    listed: Vec<String>,
+) -> Vec<String> {
+    let mut nested: Vec<String> = zip
+        .file_names()
+        .filter(|n| {
+            (n.starts_with("META-INF/jars/") || n.starts_with("META-INF/jarjar/"))
+                && n.ends_with(".jar")
+        })
+        .map(str::to_string)
+        .collect();
+    for path in listed {
+        let path = path.trim_start_matches('/').to_string();
+        if !nested.contains(&path) {
+            nested.push(path);
+        }
+    }
+    nested
+}
+
 /// Сколько пакетов помнить у одного мода.
 const MAX_PACKAGES: usize = 64;
 
@@ -190,22 +238,32 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
         part(&|m| quilt(&bytes, m));
         listed.extend(jar_list(&bytes, &["quilt_loader", "jars"]));
     }
-    let manifest_version = entry(&mut zip, "META-INF/MANIFEST.MF").and_then(|m| {
-        String::from_utf8_lossy(&m)
-            .lines()
-            .find_map(|l| l.strip_prefix("Implementation-Version:"))
-            .map(|v| v.trim().to_string())
-    });
+    let manifest = entry(&mut zip, "META-INF/MANIFEST.MF")
+        .map(|m| String::from_utf8_lossy(&m).into_owned())
+        .unwrap_or_default();
+    let manifest_version = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("Implementation-Version:"))
+        .map(|v| v.trim().to_string());
     if let Some(bytes) = entry(&mut zip, "META-INF/neoforge.mods.toml") {
         part(&|m| toml_mods(&bytes, ModLoader::NeoForge, manifest_version.as_deref(), m));
     }
     if let Some(bytes) = entry(&mut zip, "META-INF/mods.toml") {
         part(&|m| toml_mods(&bytes, ModLoader::Forge, manifest_version.as_deref(), m));
     }
+    let mut wrapper = false;
     if meta.loaders.is_empty()
         && let Some(bytes) = entry(&mut zip, "mcmod.info")
     {
         mcmod(&bytes, &mut meta);
+        // Обёртка: сам мод — во вложенном jar, а `mcmod.info` снаружи — только
+        // название (MezzConfig для NeoForge). У Forge 1.12, для которого этот
+        // файл придуман, ни такой строки, ни jarjar ещё не было.
+        wrapper = manifest.contains("FMLModType:")
+            || zip.by_name("META-INF/jarjar/metadata.json").is_ok();
+        if wrapper {
+            meta.loaders.clear();
+        }
     }
     if meta.variants.len() < 2 {
         meta.variants.clear();
@@ -213,23 +271,16 @@ fn read_zip<R: Read + std::io::Seek>(reader: R, depth: usize) -> JarMeta {
     meta.packages = packages(&zip);
     // Вложенные jar — их моды считаются стоящими.
     if depth < 2 {
-        let mut nested: Vec<String> = zip
-            .file_names()
-            .filter(|n| {
-                (n.starts_with("META-INF/jars/") || n.starts_with("META-INF/jarjar/"))
-                    && n.ends_with(".jar")
-            })
-            .map(str::to_string)
-            .collect();
-        for path in listed {
-            let path = path.trim_start_matches('/').to_string();
-            if !nested.contains(&path) {
-                nested.push(path);
-            }
-        }
-        for name in nested {
+        for name in nested_jars(&zip, listed) {
             if let Some(bytes) = entry(&mut zip, &name) {
                 let inner = read_zip(std::io::Cursor::new(bytes), depth + 1);
+                if wrapper {
+                    for l in &inner.loaders {
+                        if !meta.loaders.contains(l) {
+                            meta.loaders.push(*l);
+                        }
+                    }
+                }
                 meta.provides.extend(inner.mods.into_iter().map(|m| m.id));
                 meta.provides.extend(inner.provides);
                 // Весь код мода бывает во вложенном jar (Sodium для NeoForge).
@@ -721,6 +772,39 @@ mod tests {
         )]);
         assert!(only.variants.is_empty());
         assert_eq!(deps(&only, Loader::NeoForge), ["fabric-api"]);
+    }
+
+    /// MezzConfig (замечание автора 27.12.2026): снаружи `mcmod.info` старого
+    /// Forge, а сам мод для NeoForge — внутри.
+    #[test]
+    fn wrapper_takes_the_loader_of_what_is_inside() {
+        let toml = b"[[mods]]\nmodId=\"mezz_config\"\nversion=\"0.7.6\"\n";
+        let inner = jar(&[("META-INF/neoforge.mods.toml", toml)]);
+        let info = br#"[{"modid":"mezz_config","name":"MezzConfig","version":"0.7.6"}]"#;
+        let read = |entries: &[(&str, &[u8])]| read_zip(std::io::Cursor::new(jar(entries)), 0);
+        let m = read(&[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\nFMLModType: GAMELIBRARY\n",
+            ),
+            ("mcmod.info", info),
+            ("META-INF/jarjar/metadata.json", b"{}"),
+            ("META-INF/jarjar/mezz_config.jar", &inner),
+        ]);
+        assert_eq!(m.loaders, [ModLoader::NeoForge]);
+        assert_eq!((m.mods.len(), m.mods[0].name.as_str()), (1, "MezzConfig"));
+        // Что внутри, не узнать — загрузчик неизвестен, а не «Forge».
+        let m = read(&[
+            ("mcmod.info", info),
+            ("META-INF/jarjar/metadata.json", b"{}"),
+        ]);
+        assert_eq!(m.loaders, []);
+        // Настоящий старый мод — по-прежнему Forge.
+        let m = read(&[
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"),
+            ("mcmod.info", info),
+        ]);
+        assert_eq!(m.loaders, [ModLoader::Forge]);
     }
 
     /// Описание в духе настоящего `quilt.mod.json` Quilted Fabric API.

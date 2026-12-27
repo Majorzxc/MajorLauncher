@@ -179,8 +179,9 @@ struct MetaCache {
 /// 2 — вложенные jar по списку из описания мода (17.10.2026);
 /// 3 — подозрительный код (18.10.2026);
 /// 4 — пакеты классов для анализатора ошибок (01.11.2026);
-/// 5 — описание для каждого загрузчика, пакеты вложенных jar (25.12.2026).
-const META_VERSION: u32 = 6;
+/// 5 — описание для каждого загрузчика, пакеты вложенных jar (25.12.2026);
+/// 7 — загрузчик обёртки — по тому, что внутри (27.12.2026).
+const META_VERSION: u32 = 7;
 
 fn read_meta_cache(path: &Path) -> MetaCache {
     let cache: MetaCache = read_json(path);
@@ -586,6 +587,11 @@ pub async fn report(dl: &Downloader, data: &DataDir, build: &str, online: bool) 
             .as_deref()
             .filter(|_| instance.loader == Loader::Quilt)
             .and_then(|v| crate::loaders::quilt::replaces_fabric(data, v)),
+        bundled: instance
+            .loader_version
+            .as_deref()
+            .map(|v| crate::loaders::bundled(data, instance.loader, v))
+            .unwrap_or_default(),
         shaders,
         online: ids.answered && online,
     }))
@@ -622,6 +628,8 @@ pub struct Context<'a> {
     /// Какой Fabric Loader заменяет Quilt этой сборки (если это Quilt и он
     /// уже скачан).
     pub fabric: Option<String>,
+    /// Моды, которые приносит сам загрузчик, если он уже скачан: id → версия.
+    pub bundled: HashMap<String, String>,
     /// В сборке есть шейдеры.
     pub shaders: bool,
     pub online: bool,
@@ -642,6 +650,22 @@ const SYSTEM: &[&str] = &[
     "lowcodefml",
     "mcp",
 ];
+
+/// MixinExtras: ставить его отдельно не нужно, он внутри загрузчика.
+const MIXIN_EXTRAS: &str = "mixinextras";
+
+/// Загрузчик ещё не скачан, и что в нём, не прочитать. Известно, что
+/// MixinExtras есть в Fabric Loader с 0.15, а также в Quilt и NeoForge.
+fn has_mixin_extras(inst: &Instance) -> bool {
+    match inst.loader {
+        Loader::Fabric => inst
+            .loader_version
+            .as_deref()
+            .is_none_or(|v| modmeta::semver_ok(">=0.15.0", v)),
+        Loader::Quilt | Loader::NeoForge => true,
+        Loader::Forge | Loader::Vanilla => false,
+    }
+}
 
 /// Подходит ли версия игры. Forge и NeoForge на деле не так строги, как
 /// пишут авторы (Iris для 1.21.1 заявляет `[1.21,1.21.1)` и всё равно
@@ -835,6 +859,19 @@ pub fn check(cx: &Context) -> Report {
         }
     }
 
+    // То, что приносит загрузчик. Мод принёс то же самое с собой — загрузчик
+    // возьмёт версию новее, и о ней мы не знаем: не судим.
+    let from_loader: HashSet<&str> = cx
+        .bundled
+        .iter()
+        .filter(|(id, _)| !present.contains(*id))
+        .map(|(id, version)| {
+            versions.insert(id.clone(), version.clone());
+            id.as_str()
+        })
+        .collect();
+    present.extend(from_loader.iter().map(|id| id.to_string()));
+
     if inst.loader == Loader::Vanilla && !enabled.is_empty() {
         issues.push(Issue {
             level: Level::Block,
@@ -992,6 +1029,47 @@ pub fn check(cx: &Context) -> Report {
                             ));
                         }
                         DepKind::Required if SYSTEM.contains(&d.id.as_str()) => {}
+                        // Своя версия у загрузчика старая — нужен загрузчик новее.
+                        DepKind::Required if from_loader.contains(d.id.as_str()) => {
+                            let have = versions.get(&d.id);
+                            if let Some(v) = real_version(have).filter(|v| !d.accepts(v)) {
+                                issues.push(issue(
+                                    Level::Block,
+                                    format!(
+                                        "«{name}» нужен «{}» {}, а в {} {} он {v}. Выберите версию {} новее.",
+                                        d.id,
+                                        d.ranges.join(" или "),
+                                        inst.loader.title(),
+                                        inst.loader_version.as_deref().unwrap_or_default(),
+                                        inst.loader.title(),
+                                    ),
+                                    Some(Action::Loader),
+                                ));
+                            }
+                        }
+                        DepKind::Required if d.id == MIXIN_EXTRAS && !present.contains(&d.id) => {
+                            if inst.loader == Loader::Fabric && !has_mixin_extras(inst) {
+                                issues.push(issue(
+                                    Level::Block,
+                                    format!(
+                                        "«{name}» нужен MixinExtras. Он есть в Fabric Loader с версии 0.15, а стоит {}.",
+                                        inst.loader_version.as_deref().unwrap_or_default(),
+                                    ),
+                                    Some(Action::Loader),
+                                ));
+                            } else if !has_mixin_extras(inst) {
+                                issues.push(issue(
+                                    Level::Block,
+                                    format!(
+                                        "Для «{name}» нужен мод «{}» — его нет в сборке.",
+                                        d.id
+                                    ),
+                                    Some(Action::Search {
+                                        query: d.id.clone(),
+                                    }),
+                                ));
+                            }
+                        }
                         // Нужный мод стоит, но не той версии.
                         DepKind::Required
                             if versions.get(&d.id).is_some_and(|v| {
@@ -1481,9 +1559,110 @@ mod tests {
             trusted: &HashSet::new(),
             library: &HashMap::new(),
             fabric: None,
+            bundled: HashMap::new(),
             shaders,
             online: false,
         })
+    }
+
+    /// Dynamic FPS просит MixinExtras, а он внутри загрузчика: запуск зря не
+    /// останавливаем (найдено 27.12.2026 на настоящей игре).
+    #[test]
+    fn mixinextras_comes_with_the_loader() {
+        let fps = |range: &str| {
+            [fabric_mod(
+                "dynamic-fps.jar",
+                "dynamic_fps",
+                "3.11.4",
+                vec![dep("mixinextras", DepKind::Required, range)],
+            )]
+        };
+        let ask = |inst: &Instance, local: &[Local], bundled: &[(&str, &str)]| {
+            check(&Context {
+                instance: inst,
+                local,
+                known: &HashMap::new(),
+                unknown: &HashSet::new(),
+                updates: &HashMap::new(),
+                trusted: &HashSet::new(),
+                library: &HashMap::new(),
+                fabric: None,
+                bundled: bundled
+                    .iter()
+                    .map(|(i, v)| (i.to_string(), v.to_string()))
+                    .collect(),
+                shaders: false,
+                online: false,
+            })
+            .issues
+            .into_iter()
+            .filter(|i| i.level == Level::Block)
+            .map(|i| (i.text, i.action))
+            .collect::<Vec<_>>()
+        };
+        let new = instance(Loader::Fabric, "0.16.10");
+        let own = [("mixinextras", "0.4.1")];
+        assert_eq!(ask(&new, &fps(">=0.3.2"), &own), []);
+        // Загрузчик ещё не скачан.
+        assert_eq!(ask(&new, &fps(">=0.3.2"), &[]), []);
+        assert_eq!(ask(&instance(Loader::Quilt, "0.30.2"), &fps(""), &[]), []);
+        // Нужна версия новее, чем в загрузчике, — менять загрузчик, а не искать мод.
+        let r = ask(&new, &fps(">=0.5.0"), &own);
+        assert!(
+            r.len() == 1 && r[0].0.contains("0.16.10 он 0.4.1") && r[0].1 == Some(Action::Loader),
+            "{r:?}"
+        );
+        // Другой мод принёс свою копию — версию не знаем и не запрещаем.
+        let mut both = fps(">=0.5.0").to_vec();
+        let mut lib = fabric_mod("lib.jar", "lib", "1", vec![]);
+        lib.meta.provides = vec!["mixinextras".into()];
+        both.push(lib);
+        assert_eq!(ask(&new, &both, &own), []);
+        // Старый Fabric Loader его и правда не приносит.
+        let r = ask(&instance(Loader::Fabric, "0.14.22"), &fps(">=0.3.2"), &[]);
+        assert!(
+            r.len() == 1 && r[0].0.contains("с версии 0.15") && r[0].1 == Some(Action::Loader),
+            "{r:?}"
+        );
+    }
+
+    /// Что приносит загрузчик, читается из его jar.
+    #[test]
+    fn loader_jar_tells_what_it_brings() {
+        use std::io::Write;
+        let zipped = |files: &[(&str, &[u8])]| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, body) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(body).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let inner = zipped(&[(
+            "fabric.mod.json",
+            br#"{"schemaVersion":1,"id":"mixinextras","version":"0.4.1"}"#,
+        )]);
+        let loader = zipped(&[
+            (
+                "fabric.mod.json",
+                br#"{"id":"fabricloader","version":"0.16.10","jars":[{"file":"META-INF/jars/mixinextras-fabric-0.4.1.jar"}]}"#,
+            ),
+            ("META-INF/jars/mixinextras-fabric-0.4.1.jar", &inner),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path());
+        let ask = || crate::loaders::bundled(&data, Loader::Fabric, "0.16.10");
+        assert!(ask().is_empty(), "ещё не скачан");
+        let path = data
+            .libraries()
+            .join("net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, loader).unwrap();
+        assert_eq!(
+            ask(),
+            HashMap::from([("mixinextras".to_string(), "0.4.1".to_string())])
+        );
     }
 
     /// Один кривой jar не ломает список модов сборки.
@@ -1644,6 +1823,7 @@ mod tests {
                 trusted: &HashSet::new(),
                 library: &HashMap::new(),
                 fabric: Some(fabric.into()),
+                bundled: HashMap::new(),
                 shaders: false,
                 online: false,
             })
@@ -1913,6 +2093,7 @@ mod tests {
                 trusted: &HashSet::new(),
                 library: &HashMap::new(),
                 fabric: None,
+                bundled: HashMap::new(),
                 shaders: false,
                 online: true,
             })
@@ -1974,6 +2155,7 @@ mod tests {
                 trusted,
                 library: &HashMap::new(),
                 fabric: None,
+                bundled: HashMap::new(),
                 shaders: false,
                 online: true,
             })
@@ -2019,6 +2201,7 @@ mod tests {
             trusted: &HashSet::new(),
             library: &library,
             fabric: None,
+            bundled: HashMap::new(),
             shaders: false,
             online: true,
         });
