@@ -145,6 +145,26 @@ pub(crate) fn neoforge_game(version: &str) -> Option<String> {
     forge::neo_game(version)
 }
 
+/// Моды, которые этот загрузчик приносит с собой (MixinExtras): id → версия.
+/// Написано в его же jar; пусто — таких нет или загрузчик ещё не скачан.
+pub(crate) fn bundled(
+    data: &DataDir,
+    loader: Loader,
+    version: &str,
+) -> std::collections::HashMap<String, String> {
+    let name = match loader {
+        Loader::Fabric => format!("net.fabricmc:fabric-loader:{version}"),
+        Loader::Quilt => format!("org.quiltmc:quilt-loader:{version}"),
+        Loader::NeoForge => format!("net.neoforged:neoforge:{version}:universal"),
+        Loader::Forge | Loader::Vanilla => return Default::default(),
+    };
+    crate::meta::maven_path(&name)
+        .map(|rel| crate::modmeta::nested_mods(&data.libraries().join(rel)))
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
 /// Метка «загрузчик поставлен целиком» и список файлов, которые он сделал:
 /// пропали — ставим заново.
 fn marker(data: &DataDir, id: &str) -> PathBuf {

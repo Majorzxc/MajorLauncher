@@ -461,7 +461,8 @@
   }
   .work {
     display: grid;
-    grid-template-columns: 184px minmax(320px, 620px) 282px;
+    /* Развёртка квадратная: шире, чем есть высоты, — низ ушёл бы за край окна. */
+    grid-template-columns: 184px minmax(320px, min(620px, 100vh - 210px)) 282px;
     justify-content: center;
     align-items: start;
     gap: var(--s4);
